@@ -76,6 +76,10 @@ class Settings {
   TargetTier targetTier = TargetTier.easy;
   int cards = 4;
   bool useAll = true;
+  bool showDifficulty = false;
+
+  /// Deal every puzzle in the difficulty range once before repeating any.
+  bool shuffleAll = false;
 
   Settings copy() => Settings()
     ..minDifficulty = minDifficulty
@@ -87,7 +91,9 @@ class Settings {
     ..randomTarget = randomTarget
     ..targetTier = targetTier
     ..cards = cards
-    ..useAll = useAll;
+    ..useAll = useAll
+    ..showDifficulty = showDifficulty
+    ..shuffleAll = shuffleAll;
 
   Frac get fixedTarget => Frac.tryParse(target) ?? classicTarget;
 
@@ -96,9 +102,14 @@ class Settings {
 
   bool get isClassicMode => !randomTarget && isClassic(fixedTarget, cards, effectiveUseAll);
 
+  /// Going through every puzzle needs the complete list of hands, which only
+  /// exists for a fixed target with four cards.
+  bool get canShuffleAll => !randomTarget && cards == 4;
+  bool get effectiveShuffleAll => shuffleAll && canShuffleAll;
+
   /// Changes to anything in this key mean the current puzzle no longer fits.
-  String get puzzleKey =>
-      '${randomTarget ? 'random:${targetTier.name}' : fixedTarget}|$cards|$effectiveUseAll|$minDifficulty|$maxDifficulty';
+  String get puzzleKey => '${randomTarget ? 'random:${targetTier.name}' : fixedTarget}|$cards|$effectiveUseAll'
+      '|$minDifficulty|$maxDifficulty|$effectiveShuffleAll';
 }
 
 Settings readSettings(AppSettings appSettings) {
@@ -122,6 +133,8 @@ Settings readSettings(AppSettings appSettings) {
   ret.targetTier = TargetTier.values[appSettings.getIntSetting('targetTier', 0).clamp(0, TargetTier.values.length - 1)];
   ret.cards = appSettings.getIntSetting('cards', 4).clamp(minCards, maxCards);
   ret.useAll = appSettings.getBoolSetting('useAll', true);
+  ret.showDifficulty = appSettings.getBoolSetting('showDifficulty', false);
+  ret.shuffleAll = appSettings.getBoolSetting('shuffleAll', false);
 
   if (!themeColors.map((c) => c.toARGB32()).contains(ret.themeColor.toARGB32())) {
     ret.themeColor = themeColors[0];
@@ -141,6 +154,8 @@ void saveSettings(AppSettings appSettings, Settings s) {
   appSettings.setIntSetting('targetTier', s.targetTier.index);
   appSettings.setIntSetting('cards', s.cards);
   appSettings.setBoolSetting('useAll', s.useAll);
+  appSettings.setBoolSetting('showDifficulty', s.showDifficulty);
+  appSettings.setBoolSetting('shuffleAll', s.shuffleAll);
 }
 
 class ColorSelector extends StatelessWidget {
@@ -239,6 +254,7 @@ class _SettingsPageState extends State<SettingsPage> {
     String percent(double v) => '${(v * 100).round()}%';
     return Scaffold(
       appBar: AppBar(
+        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         title: const Text('Settings'),
         actions: [
           TextButton(onPressed: _save, child: const Text('Save')),
@@ -360,11 +376,24 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
           ),
+          SwitchListTile(
+            title: const Text('Every puzzle once'),
+            subtitle: Text(_settings.canShuffleAll
+                ? 'Go through all the puzzles in this range before repeating any'
+                : 'Available with a fixed target and 4 cards'),
+            value: _settings.effectiveShuffleAll,
+            onChanged: _settings.canShuffleAll ? (v) => setState(() => _settings.shuffleAll = v) : null,
+          ),
           _section('Display'),
           SwitchListTile(
             title: const Text('Show timer'),
             value: _settings.timerEnabled,
             onChanged: (v) => setState(() => _settings.timerEnabled = v),
+          ),
+          SwitchListTile(
+            title: const Text('Show difficulty'),
+            value: _settings.showDifficulty,
+            onChanged: (v) => setState(() => _settings.showDifficulty = v),
           ),
           SwitchListTile(
             title: const Text('Dark mode'),

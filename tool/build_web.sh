@@ -6,8 +6,10 @@ cd "$(dirname "$0")/.."
 
 # CanvasKit is served from the build rather than a CDN so it can be cached.
 flutter build web --release --no-web-resources-cdn --base-href "${BASE_HREF:-/two-dozen/}"
+dart compile js -O2 --no-source-maps -o build/web/pool_worker.js lib/engine/bin/pool_worker.dart
 
 cd build/web
+rm -f pool_worker.js.deps
 rm -f flutter_service_worker.js .last_build_id
 touch .nojekyll
 

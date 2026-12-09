@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'engine/frac.dart';
 import 'engine/solver.dart';
 import 'engine/voice.dart';
+import 'chrome_color_stub.dart' if (dart.library.js_interop) 'chrome_color_web.dart';
 import 'puzzle_service.dart';
 import 'settings.dart';
 import 'voice_input.dart';
@@ -44,6 +45,7 @@ class _MyAppState extends State<MyApp> {
         useMaterial3: true,
       );
     });
+    setChromeColor(_currentTheme.colorScheme.inversePrimary);
   }
 
   @override
@@ -73,7 +75,7 @@ class GameScreen extends StatefulWidget {
 }
 
 class _GameScreenState extends State<GameScreen> {
-  final PuzzleService _service = PuzzleService();
+  late final PuzzleService _service = PuzzleService(widget.appSettings);
   Settings _settings = Settings();
 
   Puzzle? _puzzle;
@@ -149,12 +151,15 @@ class _GameScreenState extends State<GameScreen> {
     try {
       final puzzle = await _service.next(_settings);
       if (token != _loadToken || !mounted) return;
+      final previous = _puzzle;
+      final deckDone = puzzle.deckIndex == 1 && previous?.deckSize != null && previous!.deckIndex == previous.deckSize;
       setState(() {
         _startPuzzle(puzzle);
         _loading = false;
         _advancing = false;
       });
       _service.prefetch(_settings);
+      if (deckDone) _toast('That\'s all ${puzzle.deckSize} puzzles! Starting a new shuffle.');
     } on NoPuzzleException catch (e) {
       if (token != _loadToken || !mounted) return;
       setState(() {
@@ -676,17 +681,21 @@ In settings you can change the target (including fractions, or a random target a
                               FracText(target, fontSize: 40, color: scheme.onPrimaryContainer, weight: FontWeight.bold),
                         ),
                 ),
-                _DifficultyDots(_puzzle?.percentile, color: scheme.onPrimaryContainer),
+                if (_settings.showDifficulty) _DifficultyDots(_puzzle?.percentile, color: scheme.onPrimaryContainer),
               ],
             ),
           ),
           Expanded(
             child: Align(
               alignment: Alignment.centerRight,
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.emoji_events_outlined),
-                const SizedBox(width: 6),
-                Text('$numSolves', style: statStyle),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.emoji_events_outlined),
+                  const SizedBox(width: 6),
+                  Text('$numSolves', style: statStyle),
+                ]),
+                if (_puzzle?.deckSize != null)
+                  Text('${_puzzle!.deckIndex} / ${_puzzle!.deckSize}', style: theme.textTheme.labelSmall),
               ]),
             ),
           ),

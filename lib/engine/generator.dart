@@ -34,7 +34,10 @@ class RankedHand {
 
 /// Deals [n] cards from a standard 52-card deck (ace = 1 … king = 13).
 List<int> dealHand(int n, Random rng) {
-  final deck = [for (var v = 1; v <= maxCard; ++v) for (var s = 0; s < 4; ++s) v]..shuffle(rng);
+  final deck = [
+    for (var v = 1; v <= maxCard; ++v)
+      for (var s = 0; s < 4; ++s) v
+  ]..shuffle(rng);
   return deck.sublist(0, n)..sort();
 }
 
@@ -93,7 +96,13 @@ List<RankedHand> buildPool(PoolRequest req) {
 
 /// Picks a hand whose difficulty percentile lies in [lo, hi] (0 = easiest, 1 = hardest).
 int pickIndex(int length, double lo, double hi, Random rng) {
+  final (a, b) = pickRange(length, lo, hi);
+  return a + rng.nextInt(b - a);
+}
+
+/// The non-empty slice [start, end) of a ranked pool that a difficulty range covers.
+(int, int) pickRange(int length, double lo, double hi) {
   final a = (lo * length).floor().clamp(0, length - 1);
   final b = (hi * length).ceil().clamp(a + 1, length);
-  return a + rng.nextInt(b - a);
+  return (a, b);
 }

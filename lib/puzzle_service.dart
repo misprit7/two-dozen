@@ -1,12 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 
 import 'engine/frac.dart';
 import 'engine/generator.dart';
 import 'engine/solver.dart';
 import 'engine/target_tiers.dart';
+import 'pool_runner_stub.dart' if (dart.library.js_interop) 'pool_runner_web.dart';
 import 'settings.dart';
 
 class Puzzle {
@@ -17,7 +18,19 @@ class Puzzle {
   /// Where this hand sits in its pool, 0 = easiest, 1 = hardest.
   final double percentile;
 
-  const Puzzle(this.hand, this.target, this.solution, this.percentile);
+  /// Position in the deck (1-based) and its size, when going through every puzzle once.
+  final int? deckIndex;
+  final int? deckSize;
+
+  const Puzzle(this.hand, this.target, this.solution, this.percentile, {this.deckIndex, this.deckSize});
+}
+
+/// A shuffled run through every hand in a difficulty range, saved between sessions.
+class _Deck {
+  final String key;
+  final List<String> order;
+  int pos;
+  _Deck(this.key, this.order, this.pos);
 }
 
 class NoPuzzleException implements Exception {
@@ -28,9 +41,11 @@ class NoPuzzleException implements Exception {
 }
 
 /// Hands out puzzles matching the current settings, building pools of ranked
-/// hands in a background isolate and prefetching the next puzzle.
+/// hands off the UI thread and prefetching the next puzzle.
 class PuzzleService {
+  final AppSettings _store;
   final Random _rng = Random();
+  _Deck? _deck;
   final Map<String, List<RankedHand>> _pools = {};
   final Map<String, Future<List<RankedHand>>> _building = {};
   Future<Puzzle>? _prefetched;
@@ -40,13 +55,20 @@ class PuzzleService {
   static const _dealsPerBatch = 30;
   static const _maxBatches = 4;
 
+  PuzzleService(this._store);
+
   Future<Puzzle> next(Settings s) {
     final f = _prefetched;
     final key = _prefetchKey;
     _prefetched = null;
     _prefetchKey = null;
-    if (f != null && key == s.puzzleKey) return f;
-    return _generate(s.copy());
+    final puzzle = f != null && key == s.puzzleKey ? f : _generate(s.copy());
+    if (!s.effectiveShuffleAll) return puzzle;
+    // Handing a deck puzzle out moves the deck on, so the prefetch sees the one after.
+    return puzzle.then((p) {
+      _advanceDeck();
+      return p;
+    });
   }
 
   /// Starts generating the puzzle after this one in the background.
@@ -56,6 +78,7 @@ class PuzzleService {
   }
 
   Future<Puzzle> _generate(Settings s) async {
+    if (s.effectiveShuffleAll) return _fromDeck(s);
     final attempts = s.randomTarget ? 6 : 1;
     for (var attempt = 0; attempt < attempts; ++attempt) {
       final target = s.randomTarget ? _randomTarget(s) : s.fixedTarget;
@@ -76,6 +99,57 @@ class PuzzleService {
         ? 'Couldn\'t generate a puzzle right now — try again.'
         : 'No hands found that make ${s.fixedTarget} $mode. Try a different target or more cards.');
   }
+
+  Future<Puzzle> _fromDeck(Settings s) async {
+    final target = s.fixedTarget;
+    final pool = await _pool(target, s.cards, s.effectiveUseAll);
+    if (pool.isEmpty) {
+      throw NoPuzzleException('No hands found that make $target with ${s.cards} cards. Try a different target.');
+    }
+    final deck = _deckFor(s, pool);
+    final i = pool.indexWhere((h) => _deckId(h) == deck.order[deck.pos]);
+    final r = pool[i];
+    final percentile = pool.length == 1 ? 0.5 : i / (pool.length - 1);
+    return Puzzle(List.of(r.hand)..shuffle(_rng), target, r.solution, percentile,
+        deckIndex: deck.pos + 1, deckSize: deck.order.length);
+  }
+
+  static String _deckId(RankedHand h) => h.hand.join(',');
+
+  /// The saved deck for these settings, or a freshly shuffled one if there is
+  /// none or it no longer matches the hands in the difficulty range.
+  _Deck _deckFor(Settings s, List<RankedHand> pool) {
+    final key = 'deck:${s.fixedTarget}|${s.cards}|${s.effectiveUseAll}|${s.minDifficulty}|${s.maxDifficulty}';
+    final current = _deck;
+    if (current != null && current.key == key) return current;
+    final (a, b) = pickRange(pool.length, s.minDifficulty, s.maxDifficulty);
+    final ids = {for (final h in pool.sublist(a, b)) _deckId(h)};
+    try {
+      final saved = jsonDecode(_store.getStringSetting(key, '')) as Map<String, dynamic>;
+      final order = List<String>.from(saved['order'] as List);
+      final pos = saved['pos'] as int;
+      if (order.length == ids.length && ids.containsAll(order) && pos >= 0 && pos < order.length) {
+        return _deck = _Deck(key, order, pos);
+      }
+    } catch (_) {
+      // Nothing saved yet, or not in a shape we understand: start over.
+    }
+    final deck = _Deck(key, ids.toList()..shuffle(_rng), 0);
+    _saveDeck(deck);
+    return _deck = deck;
+  }
+
+  void _advanceDeck() {
+    final deck = _deck;
+    if (deck == null) return;
+    if (++deck.pos == deck.order.length) {
+      deck.order.shuffle(_rng);
+      deck.pos = 0;
+    }
+    _saveDeck(deck);
+  }
+
+  void _saveDeck(_Deck deck) => _store.setStringSetting(deck.key, jsonEncode({'order': deck.order, 'pos': deck.pos}));
 
   Frac _randomTarget(Settings s) {
     final tiers = targetTiers['${s.cards}/${s.effectiveUseAll ? 'all' : 'any'}']!;
@@ -123,10 +197,7 @@ class PuzzleService {
   }
 
   Future<List<RankedHand>> _build(Frac target, int cards, bool useAll) {
-    return compute(
-      buildPool,
-      PoolRequest('$target', cards, useAll, deals: _dealsPerBatch, seed: _rng.nextInt(1 << 30)),
-    );
+    return runPool(PoolRequest('$target', cards, useAll, deals: _dealsPerBatch, seed: _rng.nextInt(1 << 30)));
   }
 
   void _refill(Frac target, int cards, bool useAll) {

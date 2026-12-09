@@ -8,6 +8,8 @@ The 24 game, generalized: combine cards with + − × ÷ to hit a target.
 - **Random targets** in four tiers (easy → expert).
 - **4–9 cards**, optionally without having to use them all.
 - Solution hints, skip, undo/redo, timer, dark mode and theme colours.
+- **Every puzzle once**: go through all the hands in the difficulty range in a shuffled
+  order before repeating any (fixed target, four cards); progress is saved.
 - **Voice input**: say moves like "three plus four times four" (worked left to right,
   so 28); naming a number on its own picks that card (`lib/engine/voice.dart`).
 
