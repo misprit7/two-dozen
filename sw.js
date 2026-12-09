@@ -1,11 +1,11 @@
 // Offline support: precaches the whole build on install and serves it cache-first.
 // tool/build_web.sh fills in the version and file list; a new version replaces
 // the old cache and takes effect on the next launch.
-const CACHE = 'two-dozen-7237fc7fa83d';
+const CACHE = 'two-dozen-46c37411a15d';
 // Flutter's loader picks the smaller Chromium CanvasKit build when these APIs exist;
 // only cache the variant this browser will use.
 const chromium = typeof Intl.v8BreakIterator !== 'undefined' && typeof ImageDecoder !== 'undefined';
-const ASSETS = ["./", "assets/AssetManifest.bin", "assets/AssetManifest.bin.json", "assets/assets/fonts/Roboto-Bold.ttf", "assets/assets/fonts/Roboto-Medium.ttf", "assets/assets/fonts/Roboto-Regular.ttf", "assets/FontManifest.json", "assets/fonts/MaterialIcons-Regular.otf", "assets/NOTICES", "assets/packages/cupertino_icons/assets/CupertinoIcons.ttf", "assets/shaders/ink_sparkle.frag", "assets/shaders/stretch_effect.frag", "canvaskit/canvaskit.js", "canvaskit/canvaskit.wasm", "canvaskit/chromium/canvaskit.js", "canvaskit/chromium/canvaskit.wasm", "favicon.png", "flutter.js", "flutter_bootstrap.js", "icons/apple-touch-icon.png", "icons/Icon-192.png", "icons/Icon-512.png", "icons/Icon-maskable-192.png", "icons/Icon-maskable-512.png", "index.html", "main.dart.js", "manifest.json", "version.json"].filter((a) => !a.startsWith(chromium ? 'canvaskit/canvaskit.' : 'canvaskit/chromium/'));
+const ASSETS = ["./", "assets/AssetManifest.bin", "assets/AssetManifest.bin.json", "assets/assets/fonts/Roboto-Bold.ttf", "assets/assets/fonts/Roboto-Medium.ttf", "assets/assets/fonts/Roboto-Regular.ttf", "assets/FontManifest.json", "assets/fonts/MaterialIcons-Regular.otf", "assets/NOTICES", "assets/packages/cupertino_icons/assets/CupertinoIcons.ttf", "assets/shaders/ink_sparkle.frag", "assets/shaders/stretch_effect.frag", "canvaskit/canvaskit.js", "canvaskit/canvaskit.wasm", "canvaskit/chromium/canvaskit.js", "canvaskit/chromium/canvaskit.wasm", "favicon.png", "flutter.js", "flutter_bootstrap.js", "icons/apple-touch-icon.png", "icons/Icon-192.png", "icons/Icon-512.png", "icons/Icon-maskable-192.png", "icons/Icon-maskable-512.png", "index.html", "main.dart.js", "manifest.json", "pool_worker.js", "version.json"].filter((a) => !a.startsWith(chromium ? 'canvaskit/canvaskit.' : 'canvaskit/chromium/'));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
