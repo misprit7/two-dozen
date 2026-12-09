@@ -8,8 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'engine/frac.dart';
 import 'engine/solver.dart';
+import 'engine/voice.dart';
 import 'puzzle_service.dart';
 import 'settings.dart';
+import 'voice_input.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -97,6 +99,26 @@ class _GameScreenState extends State<GameScreen> {
 
   bool get _useAll => _settings.effectiveUseAll;
 
+  late final VoiceInput _voice = VoiceInput(
+    onWords: _onVoiceWords,
+    onChange: () {
+      if (mounted) setState(() {});
+    },
+    onGiveUp: (message) {
+      if (mounted) _toast(message);
+    },
+  );
+
+  /// Voice input is re-interpreted from [_voiceBase] on every (partial) result,
+  /// skipping the first [_voiceOffset] words of the session, which were spoken
+  /// before the board last changed some other way (a tap, a new puzzle).
+  int _voiceSession = -1;
+  int _voiceWordCount = 0;
+  int _voiceOffset = 0;
+  (List<BoardState>, int, Op?)? _voiceBase;
+  String _heard = '';
+  String? _voiceError;
+
   @override
   void initState() {
     super.initState();
@@ -112,6 +134,7 @@ class _GameScreenState extends State<GameScreen> {
   @override
   void dispose() {
     timer.cancel();
+    _voice.dispose();
     super.dispose();
   }
 
@@ -152,6 +175,64 @@ class _GameScreenState extends State<GameScreen> {
     historyPoint = 0;
     puzzleStartSeconds = timerSeconds;
     _revealed = false;
+    _voiceRebase();
+    _heard = '';
+    _voiceError = null;
+  }
+
+  /// The board changed other than by voice: words heard so far are done with.
+  void _voiceRebase() {
+    _voiceOffset = _voiceWordCount;
+    _voiceBase = null;
+  }
+
+  Future<void> _toggleVoice() async {
+    if (_voice.enabled) {
+      _voice.disable();
+    } else if (!await _voice.enable()) {
+      if (mounted) _toast("Speech recognition isn't available on this device");
+    }
+    if (!mounted) return;
+    setState(() {
+      _heard = '';
+      _voiceError = null;
+    });
+  }
+
+  void _onVoiceWords(int session, String text) {
+    if (!mounted) return;
+    final words = text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (session != _voiceSession) {
+      _voiceSession = session;
+      _voiceOffset = 0;
+      _voiceBase = null;
+    }
+    _voiceWordCount = words.length;
+    if (!_inputEnabled) {
+      // Between puzzles; drop whatever is said until the next one is up.
+      _voiceRebase();
+      return;
+    }
+    final heard = words.skip(min(_voiceOffset, words.length)).join(' ');
+    final base = _voiceBase ??= (List.of(history), historyPoint, opSelect);
+    final r =
+        interpretVoice(heard, history: base.$1, historyPoint: base.$2, pendingOp: base.$3, maxMagnitude: _maxMagnitude);
+    if (r.historyPoint != historyPoint || r.selected != numSelect) HapticFeedback.selectionClick();
+    setState(() {
+      _heard = heard;
+      _voiceError = r.errors.isEmpty ? null : r.errors.last;
+      history = r.history;
+      historyPoint = r.historyPoint;
+      numbers = List<Frac?>.from(r.numbers);
+      numSelect = r.selected;
+      opSelect = r.pendingOp;
+    });
+    if (r.skip) {
+      _voiceRebase();
+      _loadNext();
+      return;
+    }
+    checkFinished();
   }
 
   bool get _inputEnabled => _puzzle != null && !_loading && !_advancing;
@@ -188,6 +269,7 @@ class _GameScreenState extends State<GameScreen> {
     if (!_inputEnabled || numbers[newSelect] == null) {
       return;
     }
+    _voiceRebase();
     HapticFeedback.selectionClick();
     if (numSelect == newSelect) {
       setState(() {
@@ -227,6 +309,7 @@ class _GameScreenState extends State<GameScreen> {
 
   void opPress(Op op) {
     if (!_inputEnabled) return;
+    _voiceRebase();
     HapticFeedback.selectionClick();
     setState(() {
       opSelect = opSelect == op ? null : op;
@@ -235,6 +318,7 @@ class _GameScreenState extends State<GameScreen> {
 
   void undo() {
     if (!_inputEnabled || historyPoint <= 0) return;
+    _voiceRebase();
     setState(() {
       --historyPoint;
       numbers = List<Frac?>.from(history[historyPoint].$1);
@@ -245,6 +329,7 @@ class _GameScreenState extends State<GameScreen> {
 
   void redo() {
     if (!_inputEnabled || historyPoint >= history.length - 1) return;
+    _voiceRebase();
     setState(() {
       ++historyPoint;
       numbers = List<Frac?>.from(history[historyPoint].$1);
@@ -261,6 +346,7 @@ class _GameScreenState extends State<GameScreen> {
         if (numbers[i] != null) i
     ];
     if (live.length < 2) return;
+    _voiceRebase();
     var result = op == Op.add ? Frac.zero : Frac.one;
     for (final i in live) {
       result = op.apply(result, numbers[i]!);
@@ -305,9 +391,21 @@ class _GameScreenState extends State<GameScreen> {
     LogicalKeyboardKey.numpad8,
     LogicalKeyboardKey.numpad9,
   ];
+  // Right-hand letter keys laid out like a numpad: M , . / J K L / U I O.
+  static final _letterPadKeys = [
+    LogicalKeyboardKey.keyM,
+    LogicalKeyboardKey.comma,
+    LogicalKeyboardKey.period,
+    LogicalKeyboardKey.keyJ,
+    LogicalKeyboardKey.keyK,
+    LogicalKeyboardKey.keyL,
+    LogicalKeyboardKey.keyU,
+    LogicalKeyboardKey.keyI,
+    LogicalKeyboardKey.keyO,
+  ];
 
-  /// Same hotkeys as www.4nums.com: 1–4 pick cards (numpad keys mirror the card
-  /// grid), Q W E R pick + − × ÷, A adds all, S multiplies all, Esc undoes and
+  /// Same hotkeys as www.4nums.com: 1–4 pick cards (numpad keys, or M , J K
+  /// as a letter numpad, mirror the card grid), Q W E R pick + − × ÷, A adds all, S multiplies all, Esc undoes and
   /// ` redoes. With more cards, 1–9 pick cards in reading order.
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
@@ -318,7 +416,8 @@ class _GameScreenState extends State<GameScreen> {
       if (digit < n) numberPress(digit);
       return KeyEventResult.handled;
     }
-    final pad = _numpadKeys.indexOf(key);
+    var pad = _numpadKeys.indexOf(key);
+    if (pad < 0) pad = _letterPadKeys.indexOf(key);
     if (pad >= 0) {
       // Numpad rows map bottom-up onto the card grid, like a phone keypad flipped.
       final cols = n == 4 ? 2 : 3;
@@ -425,7 +524,7 @@ Tap a card, an operation, then another card to combine them; the result replaces
 « and » undo and redo. ++ adds all remaining cards together and ×× multiplies them.
 
 Stuck? The lightbulb shows a solution, and skip deals a new puzzle. Every puzzle is guaranteed to be solvable.
-${kIsWeb ? '\nKeyboard (same as 4nums.com): 1–4 or the numpad pick cards (1–9 with more cards), Q W E R pick + − × ÷, A adds all, S multiplies all, Esc undoes, ` redoes.\n' : ''}
+${VoiceInput.supported ? '\nThe microphone turns on voice input. Say moves like "three plus four times four": they\'re worked out left to right like a calculator, so that\'s 28. Saying a number on its own picks that card, so "ten over ten, five times five, minus one" makes 24 from 10, 10, 5, 5. You can also say "negative two", "eight thirds", undo, redo, start over and skip.\n' : ''}${kIsWeb ? '\nKeyboard (same as 4nums.com): 1–4, the numpad or M , J K pick cards (1–9 or M , . J K L U I O with more cards), Q W E R pick + − × ÷, A adds all, S multiplies all, Esc undoes, ` redoes.\n' : ''}
 In settings you can change the target (including fractions, or a random target at four difficulty levels), the number of cards, and the puzzle difficulty range. For the classic game (24 with four cards) puzzles are ordered by average solve times of all 1362 possible puzzles, measured at www.4nums.com; other games use a difficulty model fitted to that data.'''),
           ),
           actions: [
@@ -450,6 +549,13 @@ In settings you can change the target (including fractions, or a random target a
         backgroundColor: scheme.inversePrimary,
         title: const Text('Two Dozen'),
         actions: [
+          if (VoiceInput.supported)
+            IconButton(
+              icon: Icon(_voice.enabled ? Icons.mic : Icons.mic_none),
+              isSelected: _voice.enabled,
+              tooltip: _voice.enabled ? 'Turn off voice input' : 'Voice input',
+              onPressed: _toggleVoice,
+            ),
           IconButton(icon: const Icon(Icons.help_outline), tooltip: 'How to play', onPressed: _openHelpDialog),
           IconButton(icon: const Icon(Icons.settings), tooltip: 'Settings', onPressed: _openSettings),
         ],
@@ -465,6 +571,7 @@ In settings you can change the target (including fractions, or a random target a
               children: [
                 const SizedBox(height: 12),
                 _buildHeader(theme),
+                if (_voice.enabled) _buildVoiceBar(theme),
                 Expanded(child: _buildBoard(theme)),
                 _buildButtonRow([
                   for (final op in Op.values)
@@ -584,6 +691,45 @@ In settings you can change the target (including fractions, or a random target a
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// What voice mode last heard, and any word it couldn't use.
+  Widget _buildVoiceBar(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final listening = _voice.listening;
+    final text = _heard.length > 60 ? '…${_heard.substring(_heard.length - 60)}' : _heard;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          children: [
+            Icon(listening ? Icons.mic : Icons.mic_off_outlined,
+                size: 20, color: listening ? scheme.primary : scheme.onSurfaceVariant),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                text.isEmpty ? 'Try “three plus four times four”' : text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: text.isEmpty ? scheme.onSurfaceVariant.withValues(alpha: 0.7) : scheme.onSurface,
+                ),
+              ),
+            ),
+            if (_voiceError != null) ...[
+              const SizedBox(width: 8),
+              Text(_voiceError!, style: theme.textTheme.bodySmall?.copyWith(color: scheme.error)),
+            ],
+          ],
+        ),
       ),
     );
   }

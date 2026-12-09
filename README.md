@@ -8,6 +8,8 @@ The 24 game, generalized: combine cards with + − × ÷ to hit a target.
 - **Random targets** in four tiers (easy → expert).
 - **4–9 cards**, optionally without having to use them all.
 - Solution hints, skip, undo/redo, timer, dark mode and theme colours.
+- **Voice input**: say moves like "three plus four times four" (worked left to right,
+  so 28); naming a number on its own picks that card (`lib/engine/voice.dart`).
 
 ## Difficulty model
 
@@ -42,3 +44,13 @@ flutter test
 flutter run -d chrome     # quickest way to try it
 flutter run -d <iphone>   # needs Xcode
 ```
+
+## Web build
+
+```sh
+tool/build_web.sh         # build/web, served from /two-dozen/ (override with BASE_HREF)
+```
+
+The site is GitHub Pages from the `gh-pages` branch, which holds the contents of
+`build/web`. The script fills the cache version and precache list into `web/sw.js`,
+which serves the whole app cache-first so it works offline.
