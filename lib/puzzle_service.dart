@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-
+import 'engine/countdown.dart';
 import 'engine/frac.dart';
 import 'engine/generator.dart';
 import 'engine/solver.dart';
@@ -77,7 +77,21 @@ class PuzzleService {
     _prefetched = _generate(s.copy())..ignore();
   }
 
+  /// Goes back to the first puzzle of the current deck, to play the same run again.
+  void restartDeck() {
+    final deck = _deck;
+    if (deck == null) return;
+    deck.pos = 0;
+    _saveDeck(deck);
+    _prefetched = null;
+    _prefetchKey = null;
+  }
+
   Future<Puzzle> _generate(Settings s) async {
+    if (s.countdown) {
+      final round = dealCountdown(s.countdownLarge, _rng);
+      return Puzzle(round.numbers, Frac(round.target), const [], 0.5);
+    }
     if (s.effectiveShuffleAll) return _fromDeck(s);
     final attempts = s.randomTarget ? 6 : 1;
     for (var attempt = 0; attempt < attempts; ++attempt) {

@@ -252,6 +252,7 @@ VoiceResult interpretVoice(
   required int historyPoint,
   Op? pendingOp,
   int maxMagnitude = 1000000000000,
+  String? Function(Frac result)? moveError,
 }) {
   final hist = [for (final (nums, sel) in history) (List<Frac?>.from(nums), sel)];
   var hp = historyPoint;
@@ -342,6 +343,11 @@ VoiceResult interpretVoice(
         final r = op!.apply(a, b);
         if (r.n.abs() > maxMagnitude || r.d > maxMagnitude) {
           errors.add('That number is too large');
+          continue;
+        }
+        final refused = moveError?.call(r);
+        if (refused != null) {
+          errors.add(refused);
           continue;
         }
         nums[j] = r;

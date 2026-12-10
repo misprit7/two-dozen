@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'engine/countdown.dart';
 import 'engine/frac.dart';
 import 'engine/generator.dart';
 import 'games.dart';
@@ -81,6 +82,11 @@ class Settings {
   /// Deal every puzzle in the difficulty range once before repeating any.
   bool shuffleAll = false;
 
+  /// Timed rounds played by the rules in engine/countdown.dart, which replace
+  /// the target, card and difficulty settings.
+  bool countdown = false;
+  int countdownLarge = 2;
+
   Settings copy() => Settings()
     ..minDifficulty = minDifficulty
     ..maxDifficulty = maxDifficulty
@@ -93,22 +99,26 @@ class Settings {
     ..cards = cards
     ..useAll = useAll
     ..showDifficulty = showDifficulty
-    ..shuffleAll = shuffleAll;
+    ..shuffleAll = shuffleAll
+    ..countdown = countdown
+    ..countdownLarge = countdownLarge;
 
   Frac get fixedTarget => Frac.tryParse(target) ?? classicTarget;
 
   /// "Use all cards" is only offered for hands small enough to search fully.
-  bool get effectiveUseAll => useAll && cards <= maxUseAllCards;
+  bool get effectiveUseAll => !countdown && useAll && cards <= maxUseAllCards;
 
   bool get isClassicMode => !randomTarget && isClassic(fixedTarget, cards, effectiveUseAll);
 
   /// Going through every puzzle needs the complete list of hands, which only
   /// exists for a fixed target with four cards.
   bool get canShuffleAll => !randomTarget && cards == 4;
-  bool get effectiveShuffleAll => shuffleAll && canShuffleAll;
+  bool get effectiveShuffleAll => !countdown && shuffleAll && canShuffleAll;
 
   /// Changes to anything in this key mean the current puzzle no longer fits.
-  String get puzzleKey => '${randomTarget ? 'random:${targetTier.name}' : fixedTarget}|$cards|$effectiveUseAll'
+  String get puzzleKey => countdown ? 'countdown|$countdownLarge' : _standardKey;
+
+  String get _standardKey => '${randomTarget ? 'random:${targetTier.name}' : fixedTarget}|$cards|$effectiveUseAll'
       '|$minDifficulty|$maxDifficulty|$effectiveShuffleAll';
 }
 
@@ -135,6 +145,8 @@ Settings readSettings(AppSettings appSettings) {
   ret.useAll = appSettings.getBoolSetting('useAll', true);
   ret.showDifficulty = appSettings.getBoolSetting('showDifficulty', false);
   ret.shuffleAll = appSettings.getBoolSetting('shuffleAll', false);
+  ret.countdown = appSettings.getBoolSetting('countdown', false);
+  ret.countdownLarge = appSettings.getIntSetting('countdownLarge', 2).clamp(0, countdownMaxLarge);
 
   if (!themeColors.map((c) => c.toARGB32()).contains(ret.themeColor.toARGB32())) {
     ret.themeColor = themeColors[0];
@@ -156,6 +168,8 @@ void saveSettings(AppSettings appSettings, Settings s) {
   appSettings.setBoolSetting('useAll', s.useAll);
   appSettings.setBoolSetting('showDifficulty', s.showDifficulty);
   appSettings.setBoolSetting('shuffleAll', s.shuffleAll);
+  appSettings.setBoolSetting('countdown', s.countdown);
+  appSettings.setIntSetting('countdownLarge', s.countdownLarge);
 }
 
 class ColorSelector extends StatelessWidget {
@@ -235,7 +249,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _save() {
-    if (_targetError != null && !_settings.randomTarget) return;
+    if (_targetError != null && !_settings.randomTarget && !_settings.countdown) return;
     Navigator.of(context).pop(_settings);
   }
 
@@ -263,138 +277,32 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
-          _section('Target'),
+          _section('Game'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: SegmentedButton<bool>(
               segments: const [
-                ButtonSegment(value: false, label: Text('Fixed'), icon: Icon(Icons.flag)),
-                ButtonSegment(value: true, label: Text('Random'), icon: Icon(Icons.casino)),
+                ButtonSegment(value: false, label: Text('Standard'), icon: Icon(Icons.grid_view)),
+                ButtonSegment(value: true, label: Text('Countdown'), icon: Icon(Icons.hourglass_bottom)),
               ],
-              selected: {_settings.randomTarget},
-              onSelectionChanged: (s) => setState(() => _settings.randomTarget = s.first),
+              selected: {_settings.countdown},
+              onSelectionChanged: (s) => setState(() => _settings.countdown = s.first),
             ),
           ),
-          const SizedBox(height: 16),
-          if (!_settings.randomTarget) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextField(
-                controller: _targetController,
-                keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Target number',
-                  helperText: 'e.g. 24, −5, 7/3 or 2.5',
-                  errorText: _targetError,
-                  border: const OutlineInputBorder(),
-                ),
-                onChanged: _setTarget,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Wrap(
-                spacing: 8,
-                children: ['24', '10', '100', '1/2', '2025'].map((t) {
-                  return ActionChip(
-                    label: Text(t),
-                    onPressed: () {
-                      _targetController.text = t;
-                      _setTarget(t);
-                    },
-                  );
-                }).toList(),
-              ),
-            ),
-          ] else ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: SegmentedButton<TargetTier>(
-                segments: TargetTier.values.map((t) => ButtonSegment(value: t, label: Text(t.label))).toList(),
-                selected: {_settings.targetTier},
-                showSelectedIcon: false,
-                onSelectionChanged: (s) => setState(() => _settings.targetTier = s.first),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Text('Each puzzle gets a new target. Harder tiers pick targets that are '
-                  'rarer and need more involved solutions, like large numbers or fractions.'),
-            ),
-          ],
-          _section('Cards'),
-          ListTile(
-            title: const Text('Number of cards'),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.remove),
-                  onPressed: _settings.cards > minCards ? () => setState(() => --_settings.cards) : null,
-                ),
-                Text('${_settings.cards}', style: Theme.of(context).textTheme.titleLarge),
-                IconButton(
-                  icon: const Icon(Icons.add),
-                  onPressed: _settings.cards < maxCards ? () => setState(() => ++_settings.cards) : null,
-                ),
-              ],
-            ),
-          ),
-          SwitchListTile(
-            title: const Text('Must use every card'),
-            subtitle: Text(_settings.cards > maxUseAllCards
-                ? 'Available with up to $maxUseAllCards cards'
-                : _settings.useAll
-                    ? 'Combine all cards into the target'
-                    : 'Reach the target using any of the cards'),
-            value: _settings.effectiveUseAll,
-            onChanged: _settings.cards > maxUseAllCards ? null : (v) => setState(() => _settings.useAll = v),
-          ),
-          _section('Puzzle difficulty'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: RangeSlider(
-              values: RangeValues(_settings.minDifficulty, _settings.maxDifficulty),
-              divisions: 20,
-              labels: RangeLabels(percent(_settings.minDifficulty), percent(_settings.maxDifficulty)),
-              onChanged: (v) => setState(() {
-                if (v.end - v.start < 0.05) return;
-                _settings.minDifficulty = v.start;
-                _settings.maxDifficulty = v.end;
-              }),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                const Text('Easiest'),
-                const Spacer(),
-                Text('${percent(_settings.minDifficulty)} – ${percent(_settings.maxDifficulty)}'),
-                const Spacer(),
-                const Text('Hardest'),
-              ],
-            ),
-          ),
-          SwitchListTile(
-            title: const Text('Every puzzle once'),
-            subtitle: Text(_settings.canShuffleAll
-                ? 'Go through all the puzzles in this range before repeating any'
-                : 'Available with a fixed target and 4 cards'),
-            value: _settings.effectiveShuffleAll,
-            onChanged: _settings.canShuffleAll ? (v) => setState(() => _settings.shuffleAll = v) : null,
-          ),
+          if (_settings.countdown) ..._countdownSettings() else ..._standardSettings(percent),
           _section('Display'),
-          SwitchListTile(
-            title: const Text('Show timer'),
-            value: _settings.timerEnabled,
-            onChanged: (v) => setState(() => _settings.timerEnabled = v),
-          ),
-          SwitchListTile(
-            title: const Text('Show difficulty'),
-            value: _settings.showDifficulty,
-            onChanged: (v) => setState(() => _settings.showDifficulty = v),
-          ),
+          if (!_settings.countdown)
+            SwitchListTile(
+              title: const Text('Show timer'),
+              value: _settings.timerEnabled,
+              onChanged: (v) => setState(() => _settings.timerEnabled = v),
+            ),
+          if (!_settings.countdown)
+            SwitchListTile(
+              title: const Text('Show difficulty'),
+              value: _settings.showDifficulty,
+              onChanged: (v) => setState(() => _settings.showDifficulty = v),
+            ),
           SwitchListTile(
             title: const Text('Dark mode'),
             value: _settings.darkMode,
@@ -408,4 +316,154 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+
+  List<Widget> _countdownSettings() => [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+          child: Text('Six numbers, a three-digit target and $countdownSeconds seconds on the clock. '
+              'Every step has to give a whole number above zero, and you don\'t have to use every number.\n\n'
+              'Hitting the target scores 10 points, getting within 5 scores 7 and within 10 scores 5. '
+              'When the clock runs out, the closest number you have on the board is the one that counts.'),
+        ),
+        _section('Large numbers'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SegmentedButton<int>(
+            segments: [
+              for (var n = 0; n <= countdownMaxLarge; ++n) ButtonSegment(value: n, label: Text('$n')),
+            ],
+            selected: {_settings.countdownLarge},
+            showSelectedIcon: false,
+            onSelectionChanged: (s) => setState(() => _settings.countdownLarge = s.first),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Text('How many of the six come from 25, 50, 75 and 100. The rest are from 1 to 10.'),
+        ),
+      ];
+
+  List<Widget> _standardSettings(String Function(double) percent) => [
+        _section('Target'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('Fixed'), icon: Icon(Icons.flag)),
+              ButtonSegment(value: true, label: Text('Random'), icon: Icon(Icons.casino)),
+            ],
+            selected: {_settings.randomTarget},
+            onSelectionChanged: (s) => setState(() => _settings.randomTarget = s.first),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (!_settings.randomTarget) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextField(
+              controller: _targetController,
+              keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Target number',
+                helperText: 'e.g. 24, −5, 7/3 or 2.5',
+                errorText: _targetError,
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: _setTarget,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Wrap(
+              spacing: 8,
+              children: ['24', '10', '100', '1/2', '2025'].map((t) {
+                return ActionChip(
+                  label: Text(t),
+                  onPressed: () {
+                    _targetController.text = t;
+                    _setTarget(t);
+                  },
+                );
+              }).toList(),
+            ),
+          ),
+        ] else ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SegmentedButton<TargetTier>(
+              segments: TargetTier.values.map((t) => ButtonSegment(value: t, label: Text(t.label))).toList(),
+              selected: {_settings.targetTier},
+              showSelectedIcon: false,
+              onSelectionChanged: (s) => setState(() => _settings.targetTier = s.first),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text('Each puzzle gets a new target. Harder tiers pick targets that are '
+                'rarer and need more involved solutions, like large numbers or fractions.'),
+          ),
+        ],
+        _section('Cards'),
+        ListTile(
+          title: const Text('Number of cards'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.remove),
+                onPressed: _settings.cards > minCards ? () => setState(() => --_settings.cards) : null,
+              ),
+              Text('${_settings.cards}', style: Theme.of(context).textTheme.titleLarge),
+              IconButton(
+                icon: const Icon(Icons.add),
+                onPressed: _settings.cards < maxCards ? () => setState(() => ++_settings.cards) : null,
+              ),
+            ],
+          ),
+        ),
+        SwitchListTile(
+          title: const Text('Must use every card'),
+          subtitle: Text(_settings.cards > maxUseAllCards
+              ? 'Available with up to $maxUseAllCards cards'
+              : _settings.useAll
+                  ? 'Combine all cards into the target'
+                  : 'Reach the target using any of the cards'),
+          value: _settings.effectiveUseAll,
+          onChanged: _settings.cards > maxUseAllCards ? null : (v) => setState(() => _settings.useAll = v),
+        ),
+        _section('Puzzle difficulty'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: RangeSlider(
+            values: RangeValues(_settings.minDifficulty, _settings.maxDifficulty),
+            divisions: 20,
+            labels: RangeLabels(percent(_settings.minDifficulty), percent(_settings.maxDifficulty)),
+            onChanged: (v) => setState(() {
+              if (v.end - v.start < 0.05) return;
+              _settings.minDifficulty = v.start;
+              _settings.maxDifficulty = v.end;
+            }),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              const Text('Easiest'),
+              const Spacer(),
+              Text('${percent(_settings.minDifficulty)} – ${percent(_settings.maxDifficulty)}'),
+              const Spacer(),
+              const Text('Hardest'),
+            ],
+          ),
+        ),
+        SwitchListTile(
+          title: const Text('Every puzzle once'),
+          subtitle: Text(_settings.canShuffleAll
+              ? 'Go through all the puzzles in this range before repeating any'
+              : 'Available with a fixed target and 4 cards'),
+          value: _settings.effectiveShuffleAll,
+          onChanged: _settings.canShuffleAll ? (v) => setState(() => _settings.shuffleAll = v) : null,
+        ),
+      ];
 }

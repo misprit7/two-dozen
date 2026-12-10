@@ -10,6 +10,9 @@ The 24 game, generalized: combine cards with + − × ÷ to hit a target.
 - Solution hints, skip, undo/redo, timer, dark mode and theme colours.
 - **Every puzzle once**: go through all the hands in the difficulty range in a shuffled
   order before repeating any (fixed target, four cards); progress is saved.
+- **Countdown mode**: six numbers (your choice of how many large ones), a three-digit
+  target and 30 seconds; whole positive numbers only, 10 points for exact, 7 within 5,
+  5 within 10 (`lib/engine/countdown.dart`).
 - **Voice input**: say moves like "three plus four times four" (worked left to right,
   so 28); naming a number on its own picks that card (`lib/engine/voice.dart`).
 

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'engine/countdown.dart';
 import 'engine/frac.dart';
 import 'engine/solver.dart';
 import 'engine/voice.dart';
@@ -99,7 +100,14 @@ class _GameScreenState extends State<GameScreen> {
   /// Set between solving a puzzle and the next one appearing.
   bool _advancing = false;
 
+  /// Seconds left in a Countdown round.
+  int _countdownLeft = countdownSeconds;
+
   bool get _useAll => _settings.effectiveUseAll;
+  bool get _countdown => _settings.countdown;
+
+  /// In Countdown only some results are allowed; null means the move is fine.
+  String? _moveError(Frac result) => _countdown ? countdownMoveError(result) : null;
 
   late final VoiceInput _voice = VoiceInput(
     onWords: _onVoiceWords,
@@ -129,6 +137,7 @@ class _GameScreenState extends State<GameScreen> {
       setState(() {
         ++timerSeconds;
       });
+      _tickCountdown();
     });
     _loadNext();
   }
@@ -179,6 +188,7 @@ class _GameScreenState extends State<GameScreen> {
     history = [(List<Frac?>.from(numbers), -1)];
     historyPoint = 0;
     puzzleStartSeconds = timerSeconds;
+    _countdownLeft = countdownSeconds;
     _revealed = false;
     _voiceRebase();
     _heard = '';
@@ -220,8 +230,12 @@ class _GameScreenState extends State<GameScreen> {
     }
     final heard = words.skip(min(_voiceOffset, words.length)).join(' ');
     final base = _voiceBase ??= (List.of(history), historyPoint, opSelect);
-    final r =
-        interpretVoice(heard, history: base.$1, historyPoint: base.$2, pendingOp: base.$3, maxMagnitude: _maxMagnitude);
+    final r = interpretVoice(heard,
+        history: base.$1,
+        historyPoint: base.$2,
+        pendingOp: base.$3,
+        maxMagnitude: _maxMagnitude,
+        moveError: _moveError);
     if (r.historyPoint != historyPoint || r.selected != numSelect) HapticFeedback.selectionClick();
     setState(() {
       _heard = heard;
@@ -234,7 +248,7 @@ class _GameScreenState extends State<GameScreen> {
     });
     if (r.skip) {
       _voiceRebase();
-      _loadNext();
+      _skip();
       return;
     }
     checkFinished();
@@ -251,10 +265,87 @@ class _GameScreenState extends State<GameScreen> {
     HapticFeedback.mediumImpact();
     setState(() {
       _advancing = true;
-      if (!_revealed) ++numSolves;
+      if (_countdown) {
+        numSolves += countdownPoints(0);
+      } else if (!_revealed) {
+        ++numSolves;
+      }
     });
+    if (_countdown) _toast('Spot on! +${countdownPoints(0)} points');
     _loadNext(showSpinner: false);
   }
+
+  /// The clock only runs while the board is in front of the player.
+  void _tickCountdown() {
+    if (!_countdown || !_inputEnabled || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    if (--_countdownLeft <= 0) _endCountdownRound(timeUp: true);
+  }
+
+  /// Scores whatever is on the board, shows how the round could have gone, and deals the next one.
+  Future<void> _endCountdownRound({bool timeUp = false, bool gaveUp = false}) async {
+    final p = _puzzle;
+    if (p == null || !_inputEnabled) return;
+    final target = p.target.n;
+    final declared =
+        numbers.whereType<Frac>().map((f) => f.n).reduce((a, b) => (a - target).abs() <= (b - target).abs() ? a : b);
+    final distance = (declared - target).abs();
+    final points = gaveUp ? 0 : countdownPoints(distance);
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _advancing = true;
+      numSolves += points;
+    });
+    final best = await compute(solveCountdown, CountdownRound(p.hand, target));
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        final theme = Theme.of(context);
+        return AlertDialog(
+          title: Text(timeUp ? 'Time\'s up' : (gaveUp ? 'Solution' : 'Round over')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!gaveUp) ...[
+                  Text('Your closest number was $declared, $distance away from $target.'),
+                  const SizedBox(height: 4),
+                  Text(points > 0 ? '+$points points' : 'More than 10 away, so no points',
+                      style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 16),
+                ],
+                Text(
+                  best.value == target
+                      ? 'It could be done:'
+                      : 'Nobody could have hit $target. The closest possible is ${best.value}:',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                if (best.steps.isEmpty) Text('${best.value} is one of the numbers', style: theme.textTheme.titleMedium),
+                for (final s in best.steps)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      '${_fmt(s.a)} ${s.op.symbol} ${_fmt(s.b)} = ${_fmt(s.result)}',
+                      style: theme.textTheme.titleMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Next round')),
+          ],
+        );
+      },
+    );
+    if (mounted) _loadNext();
+  }
+
+  /// Skip deals a new puzzle; in Countdown it hands in what you have instead.
+  void _skip() => _countdown ? _endCountdownRound() : _loadNext();
 
   void addHistory() {
     if (historyPoint < history.length - 1) {
@@ -299,6 +390,11 @@ class _GameScreenState extends State<GameScreen> {
     final result = opSelect!.apply(oldNum, newNum);
     if (result.n.abs() > _maxMagnitude || result.d > _maxMagnitude) {
       _toast('That number is too large');
+      return;
+    }
+    final refused = _moveError(result);
+    if (refused != null) {
+      _toast(refused);
       return;
     }
     setState(() {
@@ -447,7 +543,10 @@ class _GameScreenState extends State<GameScreen> {
     return KeyEventResult.handled;
   }
 
+  /// Starts the session over: clock and score back to zero and, when going
+  /// through every puzzle once, back to the first puzzle of the same run.
   void restartSession() {
+    _service.restartDeck();
     setState(() {
       timerSeconds = 0;
       numSolves = 0;
@@ -458,6 +557,10 @@ class _GameScreenState extends State<GameScreen> {
   void _showSolution() {
     final p = _puzzle;
     if (p == null) return;
+    if (_countdown) {
+      _endCountdownRound(gaveUp: true);
+      return;
+    }
     setState(() => _revealed = true);
     showModalBottomSheet(
       context: context,
@@ -504,7 +607,11 @@ class _GameScreenState extends State<GameScreen> {
     if (newSettings == null) return;
     saveSettings(widget.appSettings, newSettings);
     final puzzleChanged = newSettings.puzzleKey != _settings.puzzleKey;
-    setState(() => _settings = newSettings);
+    setState(() {
+      // Points and solves aren't comparable, so the tally doesn't carry between games.
+      if (newSettings.countdown != _settings.countdown) numSolves = 0;
+      _settings = newSettings;
+    });
     widget.changeTheme(_settings.darkMode, _settings.themeColor);
     if (puzzleChanged) _loadNext();
   }
@@ -512,9 +619,11 @@ class _GameScreenState extends State<GameScreen> {
   void _openHelpDialog() {
     final target = _puzzle?.target ?? _settings.fixedTarget;
     final cards = _settings.cards;
-    final goal = _useAll
-        ? 'Make the target number using +, −, ×, ÷ and all $cards cards.'
-        : 'Make the target number using +, −, ×, ÷ and any of the $cards cards — you don\'t need them all.';
+    final goal = _countdown
+        ? 'Countdown: get as close as you can to the target in $countdownSeconds seconds using +, −, ×, ÷ and any of the six numbers. Every step has to give a whole number above zero. Hitting the target scores 10, within 5 scores 7 and within 10 scores 5; when time runs out your closest number counts, or press Done to hand it in early.'
+        : _useAll
+            ? 'Make the target number using +, −, ×, ÷ and all $cards cards.'
+            : 'Make the target number using +, −, ×, ÷ and any of the $cards cards — you don\'t need them all.';
     showDialog(
       context: context,
       builder: (BuildContext context) {
@@ -574,7 +683,28 @@ In settings you can change the target (including fractions, or a random target a
             final opSize = min((width - 32 - 3 * 12) / 4, min(84.0, constraints.maxHeight / 9));
             return Column(
               children: [
-                const SizedBox(height: 12),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    TextButton.icon(
+                      onPressed: restartSession,
+                      icon: const Icon(Icons.restart_alt),
+                      label: const Text('Restart'),
+                    ),
+                    TextButton.icon(
+                      onPressed: _inputEnabled ? _showSolution : null,
+                      icon: const Icon(Icons.lightbulb_outline),
+                      label: const Text('Solution'),
+                    ),
+                    TextButton.icon(
+                      onPressed: _inputEnabled ? _skip : (_error != null ? () => _loadNext() : null),
+                      icon: Icon(_countdown ? Icons.check : Icons.skip_next),
+                      label: Text(_countdown ? 'Done' : 'Skip'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
                 _buildHeader(theme),
                 if (_voice.enabled) _buildVoiceBar(theme),
                 Expanded(child: _buildBoard(theme)),
@@ -611,27 +741,6 @@ In settings you can change the target (including fractions, or a random target a
                   ),
                 ]),
                 const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    TextButton.icon(
-                      onPressed: restartSession,
-                      icon: const Icon(Icons.restart_alt),
-                      label: const Text('Restart'),
-                    ),
-                    TextButton.icon(
-                      onPressed: _inputEnabled ? _showSolution : null,
-                      icon: const Icon(Icons.lightbulb_outline),
-                      label: const Text('Solution'),
-                    ),
-                    TextButton.icon(
-                      onPressed: _inputEnabled || _error != null ? () => _loadNext() : null,
-                      icon: const Icon(Icons.skip_next),
-                      label: const Text('Skip'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
               ],
             );
           }),
@@ -651,13 +760,20 @@ In settings you can change the target (including fractions, or a random target a
           Expanded(
             child: Align(
               alignment: Alignment.centerLeft,
-              child: _settings.timerEnabled
+              child: _countdown
                   ? Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.timer_outlined),
+                      Icon(Icons.hourglass_bottom, color: _countdownLeft <= 5 ? scheme.error : null),
                       const SizedBox(width: 6),
-                      Text(_clock(timerSeconds), style: statStyle),
+                      Text('${max(_countdownLeft, 0)}',
+                          style: statStyle?.copyWith(color: _countdownLeft <= 5 ? scheme.error : null)),
                     ])
-                  : const SizedBox.shrink(),
+                  : _settings.timerEnabled
+                      ? Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.timer_outlined),
+                          const SizedBox(width: 6),
+                          Text(_clock(timerSeconds), style: statStyle),
+                        ])
+                      : const SizedBox.shrink(),
             ),
           ),
           Container(
@@ -681,7 +797,8 @@ In settings you can change the target (including fractions, or a random target a
                               FracText(target, fontSize: 40, color: scheme.onPrimaryContainer, weight: FontWeight.bold),
                         ),
                 ),
-                if (_settings.showDifficulty) _DifficultyDots(_puzzle?.percentile, color: scheme.onPrimaryContainer),
+                if (_settings.showDifficulty && !_countdown)
+                  _DifficultyDots(_puzzle?.percentile, color: scheme.onPrimaryContainer),
               ],
             ),
           ),
