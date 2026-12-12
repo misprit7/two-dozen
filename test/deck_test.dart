@@ -47,6 +47,25 @@ void main() {
     expect(seen.contains(id(again)), isTrue);
   });
 
+  test('restart starts a new run on a different puzzle', () async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = Settings()
+      ..shuffleAll = true
+      ..minDifficulty = 0
+      ..maxDifficulty = 0.01;
+    final service = PuzzleService(AppSettings(await SharedPreferences.getInstance()));
+    var current = await service.next(settings);
+    for (var i = 0; i < 40; ++i) {
+      if (i.isOdd) current = await service.next(settings);
+      service.prefetch(settings);
+      service.restartDeck();
+      final p = await service.next(settings);
+      expect(p.deckIndex, 1);
+      expect(id(p), isNot(id(current)));
+      current = p;
+    }
+  });
+
   test('every puzzle once only applies to a fixed target with four cards', () {
     final s = Settings()..shuffleAll = true;
     expect(s.effectiveShuffleAll, isTrue);

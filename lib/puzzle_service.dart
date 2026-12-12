@@ -77,10 +77,21 @@ class PuzzleService {
     _prefetched = _generate(s.copy())..ignore();
   }
 
-  /// Goes back to the first puzzle of the current deck, to play the same run again.
+  /// Starts the deck over in a new order, beginning with a different puzzle
+  /// from the one that was last handed out.
   void restartDeck() {
     final deck = _deck;
     if (deck == null) return;
+    final order = deck.order;
+    final current = order[(deck.pos > 0 ? deck.pos : order.length) - 1];
+    final wasFresh = deck.pos == 0;
+    order.shuffle(_rng);
+    // Right after a wrap the last puzzle handed out isn't tracked by position,
+    // so only the mid-run case can be kept from repeating.
+    if (!wasFresh && order.length > 1 && order.first == current) {
+      order[0] = order.last;
+      order[order.length - 1] = current;
+    }
     deck.pos = 0;
     _saveDeck(deck);
     _prefetched = null;

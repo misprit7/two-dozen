@@ -544,7 +544,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   /// Starts the session over: clock and score back to zero and, when going
-  /// through every puzzle once, back to the first puzzle of the same run.
+  /// through every puzzle once, a newly shuffled run from its first puzzle.
   void restartSession() {
     _service.restartDeck();
     setState(() {
