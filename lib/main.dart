@@ -707,7 +707,11 @@ In settings you can change the target (including fractions, or a random target a
                 const SizedBox(height: 4),
                 _buildHeader(theme),
                 if (_voice.enabled) _buildVoiceBar(theme),
-                Expanded(child: _buildBoard(theme)),
+                // The actions used to sit below the operators; the space they took
+                // is kept there so the cards and operators stay where they were.
+                Expanded(
+                  child: Padding(padding: const EdgeInsets.only(bottom: 28), child: _buildBoard(theme)),
+                ),
                 _buildButtonRow([
                   for (final op in Op.values)
                     _GameButton(
@@ -740,7 +744,7 @@ In settings you can change the target (including fractions, or a random target a
                     child: Text('»', style: TextStyle(fontSize: opSize * 0.4)),
                   ),
                 ]),
-                const SizedBox(height: 8),
+                const SizedBox(height: 48),
               ],
             );
           }),
