@@ -277,7 +277,8 @@ class _GameScreenState extends State<GameScreen> {
 
   /// The clock only runs while the board is in front of the player.
   void _tickCountdown() {
-    if (!_countdown || !_inputEnabled || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    if (!_countdown || !_settings.countdownTimed || !_inputEnabled) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     if (--_countdownLeft <= 0) _endCountdownRound(timeUp: true);
   }
 
@@ -620,7 +621,7 @@ class _GameScreenState extends State<GameScreen> {
     final target = _puzzle?.target ?? _settings.fixedTarget;
     final cards = _settings.cards;
     final goal = _countdown
-        ? 'Countdown: get as close as you can to the target in $countdownSeconds seconds using +, −, ×, ÷ and any of the six numbers. Every step has to give a whole number above zero. Hitting the target scores 10, within 5 scores 7 and within 10 scores 5; when time runs out your closest number counts, or press Done to hand it in early.'
+        ? 'Countdown: get as close as you can to the target${_settings.countdownTimed ? ' in $countdownSeconds seconds' : ''} using +, −, ×, ÷ and any of the six numbers. Every step has to give a whole number above zero. Hitting the target scores 10, within 5 scores 7 and within 10 scores 5; ${_settings.countdownTimed ? 'when time runs out your closest number counts, or press Done to hand it in early' : 'press Done to hand in your closest number'}.'
         : _useAll
             ? 'Make the target number using +, −, ×, ÷ and all $cards cards.'
             : 'Make the target number using +, −, ×, ÷ and any of the $cards cards — you don\'t need them all.';
@@ -764,20 +765,22 @@ In settings you can change the target (including fractions, or a random target a
           Expanded(
             child: Align(
               alignment: Alignment.centerLeft,
-              child: _countdown
-                  ? Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.hourglass_bottom, color: _countdownLeft <= 5 ? scheme.error : null),
-                      const SizedBox(width: 6),
-                      Text('${max(_countdownLeft, 0)}',
-                          style: statStyle?.copyWith(color: _countdownLeft <= 5 ? scheme.error : null)),
-                    ])
-                  : _settings.timerEnabled
+              child: _countdown && !_settings.countdownTimed
+                  ? const SizedBox.shrink()
+                  : _countdown
                       ? Row(mainAxisSize: MainAxisSize.min, children: [
-                          const Icon(Icons.timer_outlined),
+                          Icon(Icons.hourglass_bottom, color: _countdownLeft <= 5 ? scheme.error : null),
                           const SizedBox(width: 6),
-                          Text(_clock(timerSeconds), style: statStyle),
+                          Text('${max(_countdownLeft, 0)}',
+                              style: statStyle?.copyWith(color: _countdownLeft <= 5 ? scheme.error : null)),
                         ])
-                      : const SizedBox.shrink(),
+                      : _settings.timerEnabled
+                          ? Row(mainAxisSize: MainAxisSize.min, children: [
+                              const Icon(Icons.timer_outlined),
+                              const SizedBox(width: 6),
+                              Text(_clock(timerSeconds), style: statStyle),
+                            ])
+                          : const SizedBox.shrink(),
             ),
           ),
           Container(

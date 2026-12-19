@@ -87,6 +87,9 @@ class Settings {
   bool countdown = false;
   int countdownLarge = 2;
 
+  /// Whether Countdown rounds run against the clock; without it a round lasts until Done.
+  bool countdownTimed = true;
+
   Settings copy() => Settings()
     ..minDifficulty = minDifficulty
     ..maxDifficulty = maxDifficulty
@@ -101,7 +104,8 @@ class Settings {
     ..showDifficulty = showDifficulty
     ..shuffleAll = shuffleAll
     ..countdown = countdown
-    ..countdownLarge = countdownLarge;
+    ..countdownLarge = countdownLarge
+    ..countdownTimed = countdownTimed;
 
   Frac get fixedTarget => Frac.tryParse(target) ?? classicTarget;
 
@@ -147,6 +151,7 @@ Settings readSettings(AppSettings appSettings) {
   ret.shuffleAll = appSettings.getBoolSetting('shuffleAll', false);
   ret.countdown = appSettings.getBoolSetting('countdown', false);
   ret.countdownLarge = appSettings.getIntSetting('countdownLarge', 2).clamp(0, countdownMaxLarge);
+  ret.countdownTimed = appSettings.getBoolSetting('countdownTimed', true);
 
   if (!themeColors.map((c) => c.toARGB32()).contains(ret.themeColor.toARGB32())) {
     ret.themeColor = themeColors[0];
@@ -170,6 +175,7 @@ void saveSettings(AppSettings appSettings, Settings s) {
   appSettings.setBoolSetting('shuffleAll', s.shuffleAll);
   appSettings.setBoolSetting('countdown', s.countdown);
   appSettings.setIntSetting('countdownLarge', s.countdownLarge);
+  appSettings.setBoolSetting('countdownTimed', s.countdownTimed);
 }
 
 class ColorSelector extends StatelessWidget {
@@ -340,6 +346,13 @@ class _SettingsPageState extends State<SettingsPage> {
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
           child: Text('How many of the six come from 25, 50, 75 and 100. The rest are from 1 to 10.'),
+        ),
+        _section('Clock'),
+        SwitchListTile(
+          title: const Text('$countdownSeconds-second clock'),
+          subtitle: const Text('Turn off to take as long as you like and press Done to hand in your answer.'),
+          value: _settings.countdownTimed,
+          onChanged: (v) => setState(() => _settings.countdownTimed = v),
         ),
       ];
 
