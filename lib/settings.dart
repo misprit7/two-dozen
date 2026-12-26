@@ -372,7 +372,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _section('Leaderboards'),
       ListTile(
         title: Text(LeaderboardCategory.all.title),
-        subtitle: Text(saved == null ? 'Fastest to solve every classic puzzle' : '$saved solved so far'),
+        subtitle: Text(saved == null ? 'Fastest to solve every classic puzzle' : '$saved solved so far. The clock doesn\'t stop while you\'re away.'),
         trailing: FilledButton.tonal(
           onPressed: () => _startRun(LeaderboardCategory.all),
           child: Text(saved == null ? 'Start' : 'Resume'),

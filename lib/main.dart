@@ -77,7 +77,7 @@ class GameScreen extends StatefulWidget {
   State<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
+class _GameScreenState extends State<GameScreen> {
   late final PuzzleService _service = PuzzleService(widget.appSettings);
   late final LeaderboardService _leaderboards = LeaderboardService(widget.appSettings);
 
@@ -154,7 +154,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _saved = readSettings(widget.appSettings);
-    WidgetsBinding.instance.addObserver(this);
     timer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
       setState(() {
         ++timerSeconds;
@@ -166,13 +165,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) _pauseRun();
-  }
-
-  @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     timer.cancel();
     _voice.dispose();
     super.dispose();
@@ -285,7 +278,13 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     checkFinished();
   }
 
-  bool get _inputEnabled => _puzzle != null && !_loading && !_advancing && !(_run?.paused ?? false);
+  bool get _inputEnabled => _puzzle != null && !_loading && !_advancing && _runInPlay;
+
+  /// False only before a run's clock starts and during its breaks.
+  bool get _runInPlay {
+    final run = _run;
+    return run == null || run.started && !run.onBreak;
+  }
 
   void checkFinished() {
     final target = _puzzle!.target;
@@ -396,8 +395,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   void _skip() {
     final run = _run;
     if (run != null) {
+      if (!run.canSkip) return;
       run.skip();
-      run.save(widget.appSettings);
       setState(() => _advancing = true);
       _loadNext(showSpinner: false);
     } else if (_countdown) {
@@ -428,29 +427,20 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       _finishRun(run);
       return;
     }
-    run.save(widget.appSettings);
     await _loadNext();
-    if (mounted && _run == run) setState(run.resume);
+    if (!mounted || _run != run) return;
+    setState(run.start);
+    run.save(widget.appSettings);
   }
 
   void _tickRun() {
     final run = _run;
-    if (run == null || run.paused) return;
-    if (run.expired) {
-      _finishRun(run);
-    } else if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
-      _pauseRun();
-    } else {
-      run.save(widget.appSettings, clockOnly: true);
-    }
+    if (run != null && run.expired) _finishRun(run);
   }
 
-  /// Stops the clock and hides the board; does nothing in a timed run.
-  void _pauseRun() {
-    final run = _run;
-    if (run == null || run.paused || run.category.timed) return;
-    setState(run.pause);
-    run.save(widget.appSettings, clockOnly: true);
+  void _endBreak(LeaderboardRun run) {
+    setState(run.endBreak);
+    run.save(widget.appSettings);
   }
 
   void _leaveRun() {
@@ -484,42 +474,26 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// Asks before giving up on a run; the full set can also be left for later.
+  /// Asks before giving up on a run.
   Future<void> _confirmEndRun() async {
     final run = _run;
     if (run == null) return;
-    _pauseRun();
-    final timed = run.category.timed;
     final end = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('End this run?'),
-        content: Text(timed
-            ? 'It won\'t count unless you play the full 10 minutes. The clock is still running.'
-            : 'Your progress is saved, so you can leave and pick it up later from settings.'),
+        content: Text(run.category.timed
+            ? 'It won\'t count unless you play the full 10 minutes.'
+            : 'It won\'t count unless you solve all ${run.total}, and your progress will be lost.'),
         actions: [
-          if (!timed)
-            TextButton(
-              onPressed: () {
-                LeaderboardRun.clearSaved(widget.appSettings);
-                Navigator.of(context).pop(true);
-              },
-              child: const Text('Throw away'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(timed ? 'End run' : 'Save for later'),
-          ),
+          TextButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('End run')),
           TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Keep going')),
         ],
       ),
     );
-    if (!mounted || _run != run) return;
-    if (end ?? false) {
-      _leaveRun();
-    } else {
-      setState(run.resume);
-    }
+    if (!mounted || _run != run || !(end ?? false)) return;
+    if (!run.category.timed) LeaderboardRun.clearSaved(widget.appSettings);
+    _leaveRun();
   }
 
   void addHistory() {
@@ -776,7 +750,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   String _fmt(Frac f) => f.toString().replaceAll('-', '−');
 
   void _openSettings() async {
-    _pauseRun();
     final before = _saved;
     final token = _loadToken;
     final wasLoading = _loading || _advancing || _error != null;
@@ -837,7 +810,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 
   void _openHelpDialog() {
-    _pauseRun();
     final target = _puzzle?.target ?? _settings.fixedTarget;
     final cards = _settings.cards;
     final goal = _countdown
@@ -934,17 +906,12 @@ In settings you can change the target (including fractions, or a random target a
                         label: const Text('Solution'),
                       ),
                     ],
-                    if (_run != null && !_run!.category.timed)
+                    if (_run?.canSkip ?? true)
                       TextButton.icon(
-                        onPressed: _inputEnabled ? _pauseRun : null,
-                        icon: const Icon(Icons.pause),
-                        label: const Text('Pause'),
+                        onPressed: _inputEnabled ? _skip : (_error != null ? () => _loadNext() : null),
+                        icon: Icon(_countdown ? Icons.check : Icons.skip_next),
+                        label: Text(_countdown ? 'Done' : 'Skip'),
                       ),
-                    TextButton.icon(
-                      onPressed: _inputEnabled ? _skip : (_error != null ? () => _loadNext() : null),
-                      icon: Icon(_countdown ? Icons.check : Icons.skip_next),
-                      label: Text(_countdown ? 'Done' : 'Skip'),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -1132,12 +1099,24 @@ In settings you can change the target (including fractions, or a random target a
       return const Center(child: CircularProgressIndicator());
     }
     final run = _run;
-    if (run != null && run.paused) {
+    if (run != null && run.onBreak) {
       return Center(
-        child: FilledButton.icon(
-          onPressed: () => setState(run.resume),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('Resume'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('${run.solved} down, ${run.queue.length} to go', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text('Break: ${_clock((run.breakLeft.inMilliseconds / 1000).ceil())}',
+                style: theme.textTheme.headlineMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+            const SizedBox(height: 8),
+            const Text('The clock starts again when the break is over.'),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () => _endBreak(run),
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Start now'),
+            ),
+          ],
         ),
       );
     }

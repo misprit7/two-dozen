@@ -163,8 +163,8 @@ class _LeaderboardPageState extends State<LeaderboardPage> {
                 _category.timed
                     ? 'Solve as many as you can in 10 minutes with four cards, using all of them. '
                         'Ties go to whoever got there first. The clock can\'t be paused.'
-                    : 'Solve every classic puzzle once, as fast as you can. You can pause and come back; '
-                        'skipped puzzles return at the end.',
+                    : 'Solve every classic puzzle once, as fast as you can. No skipping or pausing, but after every '
+                        '$breakEvery you get a break of up to ${breakLength.inMinutes} minutes off the clock.',
                 style: theme.textTheme.bodySmall,
               ),
             ),

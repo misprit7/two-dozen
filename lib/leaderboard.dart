@@ -12,6 +12,10 @@ import 'settings.dart';
 const Duration timedRunLength = Duration(minutes: 10);
 const int maxNameLength = 20;
 
+/// The full set has an optional rest, off the clock, each time this many are solved.
+const int breakEvery = 100;
+const Duration breakLength = Duration(minutes: 5);
+
 /// One leaderboard: every classic puzzle against the clock, or as many as
 /// possible in ten minutes for some target. Always four cards, all used, over
 /// the full difficulty range.
@@ -47,8 +51,10 @@ class LeaderboardCategory {
 
 /// An attempt at a leaderboard: which hands are left, and the clock.
 ///
-/// No hand comes up twice; skipping one moves it to the back of the queue. The
-/// full set can be paused and is saved between sessions, a timed run can't be.
+/// No hand comes up twice. In a timed run a hand can be skipped, which moves it
+/// to the back of the queue. The full set has no skipping or pausing, only the
+/// breaks above; it is saved so that closing the app doesn't lose it, but the
+/// clock keeps going in the meantime.
 class LeaderboardRun {
   final LeaderboardCategory category;
 
@@ -59,24 +65,35 @@ class LeaderboardRun {
   /// Time on the clock when the last puzzle was solved.
   int solvedAtMs;
 
+  /// Time from before [_runningSince], which is when the clock last started or,
+  /// during a break, when it will start again. Null until the run begins.
   int _bankedMs;
   DateTime? _runningSince;
   final DateTime Function() _now;
 
-  LeaderboardRun._(this.category, this.queue, this.solved, this.solvedAtMs, this._bankedMs, this._now);
+  LeaderboardRun._(
+      this.category, this.queue, this.solved, this.solvedAtMs, this._bankedMs, this._runningSince, this._now);
 
   factory LeaderboardRun.start(LeaderboardCategory category, Iterable<String> hands,
           {Random? random, DateTime Function() now = DateTime.now}) =>
-      LeaderboardRun._(category, hands.toList()..shuffle(random), 0, 0, 0, now);
+      LeaderboardRun._(category, hands.toList()..shuffle(random), 0, 0, 0, null, now);
 
   int get total => solved + queue.length;
   bool get done => queue.isEmpty;
-  bool get paused => _runningSince == null;
+  bool get started => _runningSince != null;
+
+  /// Time left in the current break; zero when not on one.
+  Duration get breakLeft {
+    final left = _runningSince?.difference(_now()) ?? Duration.zero;
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  bool get onBreak => breakLeft > Duration.zero;
 
   int get elapsedMs {
     final since = _runningSince;
     if (since == null) return _bankedMs;
-    // The wall clock can be set back; don't let that take time off.
+    // Not running yet during a break.
     return _bankedMs + max(0, _now().difference(since).inMilliseconds);
   }
 
@@ -87,32 +104,44 @@ class LeaderboardRun {
       ? (max(0, timedRunLength.inMilliseconds - elapsedMs) / 1000).ceil()
       : elapsedMs ~/ 1000;
 
-  void resume() => _runningSince ??= _now();
+  /// Starts the clock, if it hasn't been already.
+  void start() => _runningSince ??= _now();
 
-  void pause() {
-    _bankedMs = elapsedMs;
-    _runningSince = null;
+  /// Cuts a break short.
+  void endBreak() {
+    if (onBreak) _runningSince = _now();
   }
 
   void solve() {
     queue.removeAt(0);
     ++solved;
     solvedAtMs = elapsedMs;
-    if (done) pause();
+    if (done) {
+      _bankedMs = solvedAtMs;
+      _runningSince = null;
+    } else if (!category.timed && solved % breakEvery == 0) {
+      _bankedMs = solvedAtMs;
+      _runningSince = _now().add(breakLength);
+    }
   }
 
-  void skip() => queue.add(queue.removeAt(0));
+  bool get canSkip => category.timed;
+
+  void skip() {
+    if (canSkip) queue.add(queue.removeAt(0));
+  }
 
   LeaderboardResult get result => LeaderboardResult(category, solved, solvedAtMs);
 
   static const _queueKey = 'run:queue';
   static const _stateKey = 'run:state';
 
-  /// Saves an untimed run; [clockOnly] leaves out the (long) list of hands.
-  void save(AppSettings store, {bool clockOnly = false}) {
+  /// Saves an untimed run.
+  void save(AppSettings store) {
     if (category.timed) return;
-    if (!clockOnly) store.setStringSetting(_queueKey, jsonEncode(queue));
-    store.setStringSetting(_stateKey, jsonEncode([solved, solvedAtMs, elapsedMs]));
+    store.setStringSetting(_queueKey, jsonEncode(queue));
+    store.setStringSetting(
+        _stateKey, jsonEncode([solved, solvedAtMs, _bankedMs, _runningSince?.millisecondsSinceEpoch]));
   }
 
   static void clearSaved(AppSettings store) => store.setStringSetting(_stateKey, '');
@@ -126,15 +155,19 @@ class LeaderboardRun {
     }
   }
 
-  /// The saved run, paused, or null if there is none or it doesn't fit [hands].
+  /// The saved run, or null if there is none or it doesn't fit [hands].
   static LeaderboardRun? restore(AppSettings store, Iterable<String> hands, {DateTime Function() now = DateTime.now}) {
     try {
-      final state = List<int>.from(jsonDecode(store.getStringSetting(_stateKey, '')) as List);
+      final state = List<int?>.from(jsonDecode(store.getStringSetting(_stateKey, '')) as List);
+      final solved = state[0]!;
+      // Runs saved by the version that could pause have no start time.
+      final since = state.length > 3 ? state[3] : null;
       final queue = List<String>.from(jsonDecode(store.getStringSetting(_queueKey, '')) as List);
       final ids = hands.toSet();
       if (!ids.containsAll(queue) || queue.toSet().length != queue.length) return null;
-      if (queue.length + state[0] != ids.length) return null;
-      return LeaderboardRun._(LeaderboardCategory.all, queue, state[0], state[1], state[2], now);
+      if (queue.length + solved != ids.length) return null;
+      return LeaderboardRun._(LeaderboardCategory.all, queue, solved, state[1]!, state[2]!,
+          since == null ? null : DateTime.fromMillisecondsSinceEpoch(since), now);
     } catch (_) {
       return null;
     }

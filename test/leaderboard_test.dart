@@ -42,10 +42,10 @@ void main() {
     expect((List.of(p.hand)..sort()).join(','), (hands.last.split(',').map(int.parse).toList()..sort()).join(','));
   });
 
-  test('a timed run counts down, ignores pauses in play and expires', () {
+  test('a timed run counts down and expires', () {
     final run = LeaderboardRun.start(LeaderboardCategory.tenMinutes(Frac(10)), ['a', 'b', 'c'], now: () => now);
     expect(run.clockSeconds, 600);
-    run.resume();
+    run.start();
     wait(const Duration(seconds: 90));
     run.solve();
     expect(run.clockSeconds, 510);
@@ -57,7 +57,8 @@ void main() {
   });
 
   test('skipped hands come back at the end', () {
-    final run = LeaderboardRun.start(LeaderboardCategory.all, ['a', 'b', 'c'], now: () => now)..resume();
+    final run = LeaderboardRun.start(LeaderboardCategory.tenMinutes(Frac(10)), ['a', 'b', 'c'], now: () => now)
+      ..start();
     final skipped = run.queue.first;
     run.skip();
     run.solve();
@@ -68,24 +69,56 @@ void main() {
     expect(run.solved, 3);
   });
 
-  test('an untimed run can be paused, saved and picked up again', () {
+  test('the full set gives a break off the clock after every 100', () {
+    final run = LeaderboardRun.start(LeaderboardCategory.all, [for (var i = 0; i < 250; ++i) '$i'], now: () => now)
+      ..start();
+    void solve100() {
+      for (var i = 0; i < 100; ++i) {
+        expect(run.onBreak, isFalse);
+        wait(const Duration(seconds: 1));
+        run.solve();
+      }
+    }
+
+    final first = run.queue.first;
+    run.skip(); // not allowed here
+    expect(run.queue.first, first);
+
+    solve100();
+    expect(run.onBreak, isTrue);
+    wait(const Duration(minutes: 4));
+    expect(run.breakLeft, const Duration(minutes: 1));
+    expect(run.elapsedMs, 100000);
+    run.endBreak();
+    expect(run.onBreak, isFalse);
+
+    solve100();
+    wait(const Duration(minutes: 5, seconds: 3)); // left to run out, the clock starts by itself
+    expect(run.onBreak, isFalse);
+    expect(run.elapsedMs, 203000);
+    run.endBreak(); // too late to matter
+    expect(run.elapsedMs, 203000);
+
+    for (var i = 0; i < 50; ++i) {
+      run.solve();
+    }
+    expect(run.done, isTrue);
+    expect(run.result.ms, 203000);
+  });
+
+  test('a saved run carries on with the clock still going', () {
     const hands = ['a', 'b', 'c'];
-    final run = LeaderboardRun.start(LeaderboardCategory.all, hands, now: () => now)..resume();
+    final run = LeaderboardRun.start(LeaderboardCategory.all, hands, now: () => now)..start();
     wait(const Duration(seconds: 5));
     run.solve();
-    wait(const Duration(seconds: 2));
-    run.pause();
-    wait(const Duration(hours: 3));
     run.save(store);
+    wait(const Duration(hours: 1));
     expect(LeaderboardRun.savedProgress(store), 1);
 
     final back = LeaderboardRun.restore(store, hands, now: () => now)!;
-    expect(back.paused, isTrue);
     expect(back.queue, run.queue);
-    expect(back.elapsedMs, 7000);
-    back.resume();
-    wait(const Duration(seconds: 1));
-    expect(back.elapsedMs, 8000);
+    expect(back.started, isTrue);
+    expect(back.elapsedMs, 3605000);
 
     expect(LeaderboardRun.restore(store, ['a', 'b']), isNull);
     LeaderboardRun.clearSaved(store);
@@ -133,10 +166,17 @@ void main() {
       expect(find.text('of 1362'), findsOneWidget);
       expect(find.text('Solution'), findsNothing);
 
-      // Pausing hides the cards until the run is resumed.
-      await tester.tap(find.text('Pause'));
+      expect(find.text('Skip'), findsNothing);
+      expect(find.text('Pause'), findsNothing);
+
+      // Ending it goes back to the normal game and forgets the progress.
+      expect(LeaderboardRun.savedProgress(store), 0);
+      await tester.tap(find.text('End run'));
       await settle();
-      expect(find.text('Resume'), findsOneWidget);
+      await tester.tap(find.text('End run').last);
+      await settle();
+      expect(find.text('Solution'), findsOneWidget);
+      expect(LeaderboardRun.savedProgress(store), isNull);
     });
   });
 }
