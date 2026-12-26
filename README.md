@@ -13,6 +13,8 @@ The 24 game, generalized: combine cards with + − × ÷ to hit a target.
 - **Countdown mode**: six numbers (your choice of how many large ones), a three-digit
   target and 30 seconds (the clock can be turned off); whole positive numbers only, 10 points for exact, 7 within 5,
   5 within 10 (`lib/engine/countdown.dart`).
+- **Leaderboards**: fastest to solve all 1362 classic puzzles, and most solved in 10
+  minutes for any target (`lib/leaderboard.dart`). Start a run from settings.
 - **Voice input**: say moves like "three plus four times four" (worked left to right,
   so 28); naming a number on its own picks that card (`lib/engine/voice.dart`).
 
@@ -41,6 +43,15 @@ done; wait
 
 For 7–9 cards in any-subset mode, solutions are searched among sub-hands of up to
 5–6 cards and intermediate values are pruned, to keep generation fast on a phone.
+
+## Leaderboards
+
+Scores live in a Supabase project. To set one up, run `supabase/schema.sql` in its SQL
+editor and put the project URL and publishable (anon) key in `lib/leaderboard_config.dart`.
+Until then runs can still be played, and submitted results wait on the device.
+
+Scores are reported by the app, so the backend can only reject impossible ones; remove
+anything suspicious from the `scores` table by hand.
 
 ## Running
 

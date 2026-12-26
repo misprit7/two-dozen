@@ -5,6 +5,8 @@ import 'engine/countdown.dart';
 import 'engine/frac.dart';
 import 'engine/generator.dart';
 import 'games.dart';
+import 'leaderboard.dart';
+import 'leaderboard_page.dart';
 
 const List<Color> themeColors = [
   Colors.deepOrange,
@@ -23,6 +25,14 @@ enum TargetTier {
 
   final String label;
   const TargetTier(this.label);
+}
+
+/// Reads a target typed by the player: the number, or null and what's wrong with it.
+(Frac?, String?) parseTarget(String text) {
+  final f = Frac.tryParse(text);
+  if (f == null) return (null, 'Enter a number like 24, -5, 7/3 or 2.5');
+  if (f.n.abs() > 99999 || f.d > 1000) return (null, 'That target is too large');
+  return (f, null);
 }
 
 class AppSettings {
@@ -212,11 +222,25 @@ class ColorSelector extends StatelessWidget {
   }
 }
 
-/// Full-screen settings editor; pops with the edited [Settings] on save.
+/// Full-screen settings editor. Every change is reported straight away through
+/// [onChanged]; pops with a [LeaderboardCategory] if the player starts a run.
 class SettingsPage extends StatefulWidget {
   final Settings initialSettings;
+  final ValueChanged<Settings> onChanged;
+  final AppSettings appSettings;
+  final LeaderboardService leaderboards;
 
-  const SettingsPage({super.key, required this.initialSettings});
+  /// During a leaderboard run the game is fixed, so only display settings are offered.
+  final bool inRun;
+
+  const SettingsPage({
+    super.key,
+    required this.initialSettings,
+    required this.onChanged,
+    required this.appSettings,
+    required this.leaderboards,
+    this.inRun = false,
+  });
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -240,23 +264,36 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
+  void _change(VoidCallback edit) {
+    setState(edit);
+    widget.onChanged(_settings.copy());
+  }
+
   void _setTarget(String text) {
-    final f = Frac.tryParse(text);
-    setState(() {
-      if (f == null) {
-        _targetError = 'Enter a number like 24, -5, 7/3 or 2.5';
-      } else if (f.n.abs() > 99999 || f.d > 1000) {
-        _targetError = 'That target is too large';
-      } else {
-        _targetError = null;
-        _settings.target = f.toString();
-      }
+    final (target, error) = parseTarget(text);
+    if (target == null) {
+      setState(() => _targetError = error);
+      return;
+    }
+    _change(() {
+      _targetError = null;
+      _settings.target = '$target';
     });
   }
 
-  void _save() {
-    if (_targetError != null && !_settings.randomTarget && !_settings.countdown) return;
-    Navigator.of(context).pop(_settings);
+  void _startRun(LeaderboardCategory category) => Navigator.of(context).pop(category);
+
+  Future<void> _openLeaderboards(LeaderboardCategory category) async {
+    final start = await Navigator.of(context).push<LeaderboardCategory>(
+      MaterialPageRoute(
+        builder: (_) => LeaderboardPage(
+          service: widget.leaderboards,
+          appSettings: widget.appSettings,
+          initialCategory: category,
+        ),
+      ),
+    );
+    if (start != null && mounted) _startRun(start);
   }
 
   Widget _section(String title) {
@@ -276,51 +313,79 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         title: const Text('Settings'),
-        actions: [
-          TextButton(onPressed: _save, child: const Text('Save')),
-        ],
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
-          _section('Game'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: false, label: Text('Standard'), icon: Icon(Icons.grid_view)),
-                ButtonSegment(value: true, label: Text('Countdown'), icon: Icon(Icons.hourglass_bottom)),
-              ],
-              selected: {_settings.countdown},
-              onSelectionChanged: (s) => setState(() => _settings.countdown = s.first),
+          if (widget.inRun)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: Text('The game settings are fixed during a leaderboard run. End the run to change them.'),
+            )
+          else ...[
+            ..._leaderboardSettings(),
+            _section('Game'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Standard'), icon: Icon(Icons.grid_view)),
+                  ButtonSegment(value: true, label: Text('Countdown'), icon: Icon(Icons.hourglass_bottom)),
+                ],
+                selected: {_settings.countdown},
+                onSelectionChanged: (s) => _change(() => _settings.countdown = s.first),
+              ),
             ),
-          ),
-          if (_settings.countdown) ..._countdownSettings() else ..._standardSettings(percent),
+            if (_settings.countdown) ..._countdownSettings() else ..._standardSettings(percent),
+          ],
           _section('Display'),
-          if (!_settings.countdown)
+          if (widget.inRun || !_settings.countdown)
             SwitchListTile(
               title: const Text('Show timer'),
               value: _settings.timerEnabled,
-              onChanged: (v) => setState(() => _settings.timerEnabled = v),
+              onChanged: (v) => _change(() => _settings.timerEnabled = v),
             ),
-          if (!_settings.countdown)
+          if (widget.inRun || !_settings.countdown)
             SwitchListTile(
               title: const Text('Show difficulty'),
               value: _settings.showDifficulty,
-              onChanged: (v) => setState(() => _settings.showDifficulty = v),
+              onChanged: (v) => _change(() => _settings.showDifficulty = v),
             ),
           SwitchListTile(
             title: const Text('Dark mode'),
             value: _settings.darkMode,
-            onChanged: (v) => setState(() => _settings.darkMode = v),
+            onChanged: (v) => _change(() => _settings.darkMode = v),
           ),
           ColorSelector(
             selected: _settings.themeColor,
-            onSelect: (c) => setState(() => _settings.themeColor = c),
+            onSelect: (c) => _change(() => _settings.themeColor = c),
           ),
         ],
       ),
     );
+  }
+
+  List<Widget> _leaderboardSettings() {
+    final tenMinutes = LeaderboardCategory.tenMinutes(_settings.fixedTarget);
+    final saved = LeaderboardRun.savedProgress(widget.appSettings);
+    return [
+      _section('Leaderboards'),
+      ListTile(
+        title: Text(LeaderboardCategory.all.title),
+        subtitle: Text(saved == null ? 'Fastest to solve every classic puzzle' : '$saved solved so far'),
+        trailing: FilledButton.tonal(
+          onPressed: () => _startRun(LeaderboardCategory.all),
+          child: Text(saved == null ? 'Start' : 'Resume'),
+        ),
+        onTap: () => _openLeaderboards(LeaderboardCategory.all),
+      ),
+      ListTile(
+        title: Text(tenMinutes.title),
+        subtitle: const Text('Most solved in 10 minutes. Tap to see scores or pick another target.'),
+        trailing: FilledButton.tonal(onPressed: () => _startRun(tenMinutes), child: const Text('Start')),
+        onTap: () => _openLeaderboards(tenMinutes),
+      ),
+    ];
   }
 
   List<Widget> _countdownSettings() => [
@@ -340,7 +405,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
             selected: {_settings.countdownLarge},
             showSelectedIcon: false,
-            onSelectionChanged: (s) => setState(() => _settings.countdownLarge = s.first),
+            onSelectionChanged: (s) => _change(() => _settings.countdownLarge = s.first),
           ),
         ),
         const Padding(
@@ -352,7 +417,7 @@ class _SettingsPageState extends State<SettingsPage> {
           title: const Text('$countdownSeconds-second clock'),
           subtitle: const Text('Turn off to take as long as you like and press Done to hand in your answer.'),
           value: _settings.countdownTimed,
-          onChanged: (v) => setState(() => _settings.countdownTimed = v),
+          onChanged: (v) => _change(() => _settings.countdownTimed = v),
         ),
       ];
 
@@ -366,7 +431,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ButtonSegment(value: true, label: Text('Random'), icon: Icon(Icons.casino)),
             ],
             selected: {_settings.randomTarget},
-            onSelectionChanged: (s) => setState(() => _settings.randomTarget = s.first),
+            onSelectionChanged: (s) => _change(() => _settings.randomTarget = s.first),
           ),
         ),
         const SizedBox(height: 16),
@@ -407,7 +472,7 @@ class _SettingsPageState extends State<SettingsPage> {
               segments: TargetTier.values.map((t) => ButtonSegment(value: t, label: Text(t.label))).toList(),
               selected: {_settings.targetTier},
               showSelectedIcon: false,
-              onSelectionChanged: (s) => setState(() => _settings.targetTier = s.first),
+              onSelectionChanged: (s) => _change(() => _settings.targetTier = s.first),
             ),
           ),
           const Padding(
@@ -424,12 +489,12 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               IconButton(
                 icon: const Icon(Icons.remove),
-                onPressed: _settings.cards > minCards ? () => setState(() => --_settings.cards) : null,
+                onPressed: _settings.cards > minCards ? () => _change(() => --_settings.cards) : null,
               ),
               Text('${_settings.cards}', style: Theme.of(context).textTheme.titleLarge),
               IconButton(
                 icon: const Icon(Icons.add),
-                onPressed: _settings.cards < maxCards ? () => setState(() => ++_settings.cards) : null,
+                onPressed: _settings.cards < maxCards ? () => _change(() => ++_settings.cards) : null,
               ),
             ],
           ),
@@ -442,7 +507,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ? 'Combine all cards into the target'
                   : 'Reach the target using any of the cards'),
           value: _settings.effectiveUseAll,
-          onChanged: _settings.cards > maxUseAllCards ? null : (v) => setState(() => _settings.useAll = v),
+          onChanged: _settings.cards > maxUseAllCards ? null : (v) => _change(() => _settings.useAll = v),
         ),
         _section('Puzzle difficulty'),
         Padding(
@@ -456,6 +521,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _settings.minDifficulty = v.start;
               _settings.maxDifficulty = v.end;
             }),
+            onChangeEnd: (_) => widget.onChanged(_settings.copy()),
           ),
         ),
         Padding(
@@ -476,7 +542,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ? 'Go through all the puzzles in this range before repeating any'
               : 'Available with a fixed target and 4 cards'),
           value: _settings.effectiveShuffleAll,
-          onChanged: _settings.canShuffleAll ? (v) => setState(() => _settings.shuffleAll = v) : null,
+          onChanged: _settings.canShuffleAll ? (v) => _change(() => _settings.shuffleAll = v) : null,
         ),
       ];
 }

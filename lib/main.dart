@@ -11,6 +11,8 @@ import 'engine/frac.dart';
 import 'engine/solver.dart';
 import 'engine/voice.dart';
 import 'chrome_color_stub.dart' if (dart.library.js_interop) 'chrome_color_web.dart';
+import 'leaderboard.dart';
+import 'leaderboard_page.dart';
 import 'puzzle_service.dart';
 import 'settings.dart';
 import 'voice_input.dart';
@@ -75,9 +77,28 @@ class GameScreen extends StatefulWidget {
   State<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends State<GameScreen> {
+class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   late final PuzzleService _service = PuzzleService(widget.appSettings);
-  Settings _settings = Settings();
+  late final LeaderboardService _leaderboards = LeaderboardService(widget.appSettings);
+
+  /// What the player chose; a leaderboard run overrides the game part of it.
+  Settings _saved = Settings();
+  Settings get _settings {
+    final run = _run;
+    if (run == null) return _saved;
+    return _saved.copy()
+      ..countdown = false
+      ..randomTarget = false
+      ..target = '${run.category.target}'
+      ..cards = 4
+      ..useAll = true
+      ..shuffleAll = false
+      ..minDifficulty = 0
+      ..maxDifficulty = 1;
+  }
+
+  /// The leaderboard attempt in progress, if any.
+  LeaderboardRun? _run;
 
   Puzzle? _puzzle;
   bool _loading = true;
@@ -132,18 +153,26 @@ class _GameScreenState extends State<GameScreen> {
   @override
   void initState() {
     super.initState();
-    _settings = readSettings(widget.appSettings);
+    _saved = readSettings(widget.appSettings);
+    WidgetsBinding.instance.addObserver(this);
     timer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
       setState(() {
         ++timerSeconds;
       });
       _tickCountdown();
+      _tickRun();
     });
     _loadNext();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) _pauseRun();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     timer.cancel();
     _voice.dispose();
     super.dispose();
@@ -158,7 +187,9 @@ class _GameScreenState extends State<GameScreen> {
       if (showSpinner) _loading = true;
     });
     try {
-      final puzzle = await _service.next(_settings);
+      final run = _run;
+      final puzzle =
+          run != null ? await _service.hand(run.category.target, run.queue.first) : await _service.next(_settings);
       if (token != _loadToken || !mounted) return;
       final previous = _puzzle;
       final deckDone = puzzle.deckIndex == 1 && previous?.deckSize != null && previous!.deckIndex == previous.deckSize;
@@ -167,7 +198,7 @@ class _GameScreenState extends State<GameScreen> {
         _loading = false;
         _advancing = false;
       });
-      _service.prefetch(_settings);
+      if (run == null) _service.prefetch(_settings);
       if (deckDone) _toast('That\'s all ${puzzle.deckSize} puzzles! Starting a new shuffle.');
     } on NoPuzzleException catch (e) {
       if (token != _loadToken || !mounted) return;
@@ -254,7 +285,7 @@ class _GameScreenState extends State<GameScreen> {
     checkFinished();
   }
 
-  bool get _inputEnabled => _puzzle != null && !_loading && !_advancing;
+  bool get _inputEnabled => _puzzle != null && !_loading && !_advancing && !(_run?.paused ?? false);
 
   void checkFinished() {
     final target = _puzzle!.target;
@@ -263,6 +294,22 @@ class _GameScreenState extends State<GameScreen> {
         _useAll ? remaining.length == 1 && remaining.first == target : historyPoint > 0 && remaining.contains(target);
     if (!solved) return;
     HapticFeedback.mediumImpact();
+    final run = _run;
+    if (run != null) {
+      if (run.expired) {
+        _finishRun(run);
+        return;
+      }
+      run.solve();
+      run.save(widget.appSettings);
+      if (run.done) {
+        _finishRun(run);
+        return;
+      }
+      setState(() => _advancing = true);
+      _loadNext(showSpinner: false);
+      return;
+    }
     setState(() {
       _advancing = true;
       if (_countdown) {
@@ -346,7 +393,134 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   /// Skip deals a new puzzle; in Countdown it hands in what you have instead.
-  void _skip() => _countdown ? _endCountdownRound() : _loadNext();
+  void _skip() {
+    final run = _run;
+    if (run != null) {
+      run.skip();
+      run.save(widget.appSettings);
+      setState(() => _advancing = true);
+      _loadNext(showSpinner: false);
+    } else if (_countdown) {
+      _endCountdownRound();
+    } else {
+      _loadNext();
+    }
+  }
+
+  Future<void> _startRun(LeaderboardCategory category) async {
+    final token = ++_loadToken;
+    setState(() {
+      _error = null;
+      _loading = true;
+    });
+    final hands = await _service.handIds(category.target);
+    if (!mounted || token != _loadToken) return;
+    if (hands.isEmpty) {
+      _toast('No four cards make ${_fmt(category.target)}. Try a different target.');
+      _loadNext();
+      return;
+    }
+    final restored = category.timed ? null : LeaderboardRun.restore(widget.appSettings, hands);
+    final run = restored ?? LeaderboardRun.start(category, hands);
+    setState(() => _run = run);
+    if (run.done) {
+      // Finished last time, but the app closed before the result was dealt with.
+      _finishRun(run);
+      return;
+    }
+    run.save(widget.appSettings);
+    await _loadNext();
+    if (mounted && _run == run) setState(run.resume);
+  }
+
+  void _tickRun() {
+    final run = _run;
+    if (run == null || run.paused) return;
+    if (run.expired) {
+      _finishRun(run);
+    } else if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+      _pauseRun();
+    } else {
+      run.save(widget.appSettings, clockOnly: true);
+    }
+  }
+
+  /// Stops the clock and hides the board; does nothing in a timed run.
+  void _pauseRun() {
+    final run = _run;
+    if (run == null || run.paused || run.category.timed) return;
+    setState(run.pause);
+    run.save(widget.appSettings, clockOnly: true);
+  }
+
+  void _leaveRun() {
+    setState(() {
+      _run = null;
+      timerSeconds = 0;
+      numSolves = 0;
+    });
+    _loadNext();
+  }
+
+  Future<void> _finishRun(LeaderboardRun run) async {
+    if (_run != run) return;
+    _leaveRun();
+    if (run.solved == 0) {
+      _toast('Time\'s up, nothing solved this time');
+      return;
+    }
+    final name = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => RunResultDialog(result: run.result, initialName: _leaderboards.playerName),
+    );
+    if (!run.category.timed) LeaderboardRun.clearSaved(widget.appSettings);
+    if (name == null) return;
+    try {
+      final rank = await _leaderboards.submit(run.result, name);
+      if (mounted) _toast('You\'re #$rank: ${run.category.title}');
+    } on LeaderboardException catch (e) {
+      if (mounted) _toast(_leaderboards.hasUnsent ? '$e Your result is saved to send later.' : '$e');
+    }
+  }
+
+  /// Asks before giving up on a run; the full set can also be left for later.
+  Future<void> _confirmEndRun() async {
+    final run = _run;
+    if (run == null) return;
+    _pauseRun();
+    final timed = run.category.timed;
+    final end = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('End this run?'),
+        content: Text(timed
+            ? 'It won\'t count unless you play the full 10 minutes. The clock is still running.'
+            : 'Your progress is saved, so you can leave and pick it up later from settings.'),
+        actions: [
+          if (!timed)
+            TextButton(
+              onPressed: () {
+                LeaderboardRun.clearSaved(widget.appSettings);
+                Navigator.of(context).pop(true);
+              },
+              child: const Text('Throw away'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(timed ? 'End run' : 'Save for later'),
+          ),
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Keep going')),
+        ],
+      ),
+    );
+    if (!mounted || _run != run) return;
+    if (end ?? false) {
+      _leaveRun();
+    } else {
+      setState(run.resume);
+    }
+  }
 
   void addHistory() {
     if (historyPoint < history.length - 1) {
@@ -602,22 +776,68 @@ class _GameScreenState extends State<GameScreen> {
   String _fmt(Frac f) => f.toString().replaceAll('-', '−');
 
   void _openSettings() async {
-    final newSettings = await Navigator.of(context).push<Settings>(
-      MaterialPageRoute(builder: (_) => SettingsPage(initialSettings: _settings)),
+    _pauseRun();
+    final before = _saved;
+    final token = _loadToken;
+    final wasLoading = _loading || _advancing || _error != null;
+    final start = await Navigator.of(context).push<LeaderboardCategory>(
+      MaterialPageRoute(
+        builder: (_) => SettingsPage(
+          initialSettings: _saved,
+          onChanged: _applySettings,
+          appSettings: widget.appSettings,
+          leaderboards: _leaderboards,
+          inRun: _run != null,
+        ),
+      ),
     );
-    if (newSettings == null) return;
-    saveSettings(widget.appSettings, newSettings);
-    final puzzleChanged = newSettings.puzzleKey != _settings.puzzleKey;
+    if (!mounted) return;
+    if (start != null) {
+      _startRun(start);
+      return;
+    }
+    if (_run != null) return;
+    // Points and solves aren't comparable, so the tally doesn't carry between games.
+    if (_saved.countdown != before.countdown) setState(() => numSolves = 0);
+    if (_loadToken == token) return;
+    if (wasLoading || _saved.puzzleKey != before.puzzleKey) {
+      _loadNext();
+    } else {
+      // Changed and changed back: carry on with the same puzzle.
+      setState(() => _loading = false);
+    }
+  }
+
+  /// Saves and applies a change made in settings. The new puzzle is only dealt
+  /// once settings close, so typing a target doesn't deal one per digit.
+  void _applySettings(Settings s) {
+    saveSettings(widget.appSettings, s);
+    final restyled = s.darkMode != _saved.darkMode || s.themeColor != _saved.themeColor;
     setState(() {
-      // Points and solves aren't comparable, so the tally doesn't carry between games.
-      if (newSettings.countdown != _settings.countdown) numSolves = 0;
-      _settings = newSettings;
+      if (_run == null && s.puzzleKey != _saved.puzzleKey) {
+        ++_loadToken;
+        _loading = true;
+      }
+      _saved = s;
     });
-    widget.changeTheme(_settings.darkMode, _settings.themeColor);
-    if (puzzleChanged) _loadNext();
+    if (restyled) widget.changeTheme(s.darkMode, s.themeColor);
+  }
+
+  Future<void> _openLeaderboards() async {
+    final start = await Navigator.of(context).push<LeaderboardCategory>(
+      MaterialPageRoute(
+        builder: (_) => LeaderboardPage(
+          service: _leaderboards,
+          appSettings: widget.appSettings,
+          initialCategory: LeaderboardCategory.tenMinutes(_saved.fixedTarget),
+        ),
+      ),
+    );
+    if (start != null && mounted) _startRun(start);
   }
 
   void _openHelpDialog() {
+    _pauseRun();
     final target = _puzzle?.target ?? _settings.fixedTarget;
     final cards = _settings.cards;
     final goal = _countdown
@@ -640,6 +860,8 @@ Tap a card, an operation, then another card to combine them; the result replaces
 
 Stuck? The lightbulb shows a solution, and skip deals a new puzzle. Every puzzle is guaranteed to be solvable.
 ${VoiceInput.supported ? '\nThe microphone turns on voice input. Say moves like "three plus four times four": they\'re worked out left to right like a calculator, so that\'s 28. Saying a number on its own picks that card, so "ten over ten, five times five, minus one" makes 24 from 10, 10, 5, 5. You can also say "negative two", "eight thirds", undo, redo, start over and skip.\n' : ''}${kIsWeb ? '\nKeyboard (same as 4nums.com): 1–4, the numpad or M , J K pick cards (1–9 or M , . J K L U I O with more cards), Q W E R pick + − × ÷, A adds all, S multiplies all, Esc undoes, ` redoes.\n' : ''}
+The bars at the top open the leaderboards: solve all 1362 classic puzzles as fast as you can, or as many as possible in 10 minutes for any target.
+
 In settings you can change the target (including fractions, or a random target at four difficulty levels), the number of cards, and the puzzle difficulty range. For the classic game (24 with four cards) puzzles are ordered by average solve times of all 1362 possible puzzles, measured at www.4nums.com; other games use a difficulty model fitted to that data.'''),
           ),
           actions: [
@@ -662,8 +884,14 @@ In settings you can change the target (including fractions, or a random target a
     return Scaffold(
       appBar: AppBar(
         backgroundColor: scheme.inversePrimary,
-        title: const Text('Two Dozen'),
+        title: Text(_run?.category.title ?? 'Two Dozen'),
         actions: [
+          if (_run == null)
+            IconButton(
+              icon: const Icon(Icons.leaderboard_outlined),
+              tooltip: 'Leaderboards',
+              onPressed: _openLeaderboards,
+            ),
           if (VoiceInput.supported)
             IconButton(
               icon: Icon(_voice.enabled ? Icons.mic : Icons.mic_none),
@@ -688,16 +916,30 @@ In settings you can change the target (including fractions, or a random target a
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    TextButton.icon(
-                      onPressed: restartSession,
-                      icon: const Icon(Icons.restart_alt),
-                      label: const Text('Restart'),
-                    ),
-                    TextButton.icon(
-                      onPressed: _inputEnabled ? _showSolution : null,
-                      icon: const Icon(Icons.lightbulb_outline),
-                      label: const Text('Solution'),
-                    ),
+                    if (_run != null)
+                      TextButton.icon(
+                        onPressed: _confirmEndRun,
+                        icon: const Icon(Icons.stop),
+                        label: const Text('End run'),
+                      )
+                    else ...[
+                      TextButton.icon(
+                        onPressed: restartSession,
+                        icon: const Icon(Icons.restart_alt),
+                        label: const Text('Restart'),
+                      ),
+                      TextButton.icon(
+                        onPressed: _inputEnabled ? _showSolution : null,
+                        icon: const Icon(Icons.lightbulb_outline),
+                        label: const Text('Solution'),
+                      ),
+                    ],
+                    if (_run != null && !_run!.category.timed)
+                      TextButton.icon(
+                        onPressed: _inputEnabled ? _pauseRun : null,
+                        icon: const Icon(Icons.pause),
+                        label: const Text('Pause'),
+                      ),
                     TextButton.icon(
                       onPressed: _inputEnabled ? _skip : (_error != null ? () => _loadNext() : null),
                       icon: Icon(_countdown ? Icons.check : Icons.skip_next),
@@ -758,6 +1000,7 @@ In settings you can change the target (including fractions, or a random target a
     final scheme = theme.colorScheme;
     final statStyle = theme.textTheme.headlineMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
     final target = _puzzle?.target;
+    final run = _run;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
       child: Row(
@@ -774,11 +1017,11 @@ In settings you can change the target (including fractions, or a random target a
                           Text('${max(_countdownLeft, 0)}',
                               style: statStyle?.copyWith(color: _countdownLeft <= 5 ? scheme.error : null)),
                         ])
-                      : _settings.timerEnabled
+                      : _settings.timerEnabled || run != null
                           ? Row(mainAxisSize: MainAxisSize.min, children: [
                               const Icon(Icons.timer_outlined),
                               const SizedBox(width: 6),
-                              Text(_clock(timerSeconds), style: statStyle),
+                              Text(run == null ? _clock(timerSeconds) : formatMs(run.clockSeconds * 1000), style: statStyle),
                             ])
                           : const SizedBox.shrink(),
             ),
@@ -816,8 +1059,10 @@ In settings you can change the target (including fractions, or a random target a
                 Row(mainAxisSize: MainAxisSize.min, children: [
                   const Icon(Icons.emoji_events_outlined),
                   const SizedBox(width: 6),
-                  Text('$numSolves', style: statStyle),
+                  Text('${run?.solved ?? numSolves}', style: statStyle),
                 ]),
+                if (run != null && !run.category.timed)
+                  Text('of ${run.total}', style: theme.textTheme.labelSmall),
                 if (_puzzle?.deckSize != null)
                   Text('${_puzzle!.deckIndex} / ${_puzzle!.deckSize}', style: theme.textTheme.labelSmall),
               ]),
@@ -885,6 +1130,16 @@ In settings you can change the target (including fractions, or a random target a
     }
     if (_puzzle == null || _loading) {
       return const Center(child: CircularProgressIndicator());
+    }
+    final run = _run;
+    if (run != null && run.paused) {
+      return Center(
+        child: FilledButton.icon(
+          onPressed: () => setState(run.resume),
+          icon: const Icon(Icons.play_arrow),
+          label: const Text('Resume'),
+        ),
+      );
     }
     return LayoutBuilder(builder: (context, constraints) {
       final n = numbers.length;

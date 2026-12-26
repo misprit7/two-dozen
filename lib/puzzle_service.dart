@@ -98,6 +98,17 @@ class PuzzleService {
     _prefetchKey = null;
   }
 
+  /// Every four-card hand that makes [target] using all of them, for leaderboard runs.
+  Future<List<String>> handIds(Frac target) async => [for (final h in await _pool(target, 4, true)) _deckId(h)];
+
+  /// The puzzle for one of [handIds].
+  Future<Puzzle> hand(Frac target, String id) async {
+    final pool = await _pool(target, 4, true);
+    final i = pool.indexWhere((h) => _deckId(h) == id);
+    final percentile = pool.length == 1 ? 0.5 : i / (pool.length - 1);
+    return Puzzle(List.of(pool[i].hand)..shuffle(_rng), target, pool[i].solution, percentile);
+  }
+
   Future<Puzzle> _generate(Settings s) async {
     if (s.countdown) {
       final round = dealCountdown(s.countdownLarge, _rng);
