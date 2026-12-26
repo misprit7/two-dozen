@@ -21,3 +21,31 @@ jobs:
         if: ${{ !cancelled() }}
       - run: tool/build_web.sh
         if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: build/web
+          include-hidden-files: true
+          retention-days: 7
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: deploy
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+      - run: git rm -rq .
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+      - run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --quiet || git commit -qm "Deploy web app from ${GITHUB_SHA::7}"
+          git push origin HEAD:gh-pages

@@ -68,5 +68,6 @@ tool/build_web.sh         # build/web, served from /two-dozen/ (override with BA
 ```
 
 The site is GitHub Pages from the `gh-pages` branch, which holds the contents of
-`build/web`. The script fills the cache version and precache list into `web/sw.js`,
+`build/web`; `.github/workflows/ci.yml` publishes it on every push to `main` that passes
+the checks. The script fills the cache version and precache list into `web/sw.js`,
 which serves the whole app cache-first so it works offline.
